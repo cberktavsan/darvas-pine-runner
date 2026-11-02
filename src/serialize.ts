@@ -20,6 +20,9 @@ const HIDDEN_PLOT_KEYS = new Set([
   "__linefills__",
   "__polylines__",
 ]);
+// PineTS keeps drawings made with force_overlay=true under a second key, e.g. __labels_overlay__.
+const overlayKey = (key: string): string => key.replace(/__$/u, "_overlay__");
+for (const key of [...HIDDEN_PLOT_KEYS]) HIDDEN_PLOT_KEYS.add(overlayKey(key));
 
 interface PineTsPoint {
   time: number;
@@ -102,6 +105,10 @@ function finalDrawings(plot: PineTsPlot | undefined): Record<string, unknown>[] 
   );
 }
 
+function drawings(plots: Record<string, PineTsPlot>, key: string): Record<string, unknown>[] {
+  return [...finalDrawings(plots[key]), ...finalDrawings(plots[overlayKey(key)])];
+}
+
 /**
  * Applies the embedder's input overrides. A saved override can outlive the input it was made for
  * (the script was edited) or fall outside new bounds, so a rejected one is skipped, not fatal.
@@ -163,10 +170,10 @@ export function serializeContext(
     plots: Object.entries(plots)
       .filter(([key]) => !HIDDEN_PLOT_KEYS.has(key))
       .map(([key, plot]) => serializePlot(key, plot)),
-    labels: finalDrawings(plots[DRAWING_KEYS.labels]),
-    lines: finalDrawings(plots[DRAWING_KEYS.lines]),
-    boxes: finalDrawings(plots[DRAWING_KEYS.boxes]),
-    tables: finalDrawings(plots[DRAWING_KEYS.tables]),
+    labels: drawings(plots, DRAWING_KEYS.labels),
+    lines: drawings(plots, DRAWING_KEYS.lines),
+    boxes: drawings(plots, DRAWING_KEYS.boxes),
+    tables: drawings(plots, DRAWING_KEYS.tables),
     warnings: [...(meta.inputWarnings ?? []), ...ctx.warnings.map((warning) => warning.message)],
     upgradedFromVersion: meta.upgradedFromVersion,
     durationMs: meta.durationMs,

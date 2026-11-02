@@ -91,6 +91,26 @@ plot(close)
     expect(result.boxes[0]).toMatchObject({ left: 76, right: 79, text: "b" });
   });
 
+  test("returns force_overlay drawings with the others, not as a plot", async () => {
+    // An oscillator in its own pane that puts its signal labels on the price chart.
+    const result = await runScript(`
+//@version=6
+indicator("Pane", overlay=false)
+plot(volume)
+if bar_index % 10 == 0
+    label.new(bar_index, low, "pane")
+    label.new(bar_index, low, "price", force_overlay=true)
+    line.new(bar_index - 1, low, bar_index, high, force_overlay=true)
+if barstate.islast
+    box.new(bar_index - 3, high, bar_index, low, force_overlay=true)
+`);
+    expect(result.plots).toHaveLength(1);
+    expect(result.labels.filter((label) => label.text === "price")).toHaveLength(8);
+    expect(result.labels).toHaveLength(16);
+    expect(result.lines).toHaveLength(8);
+    expect(result.boxes).toHaveLength(1);
+  });
+
   test("turns NaN values into null points", async () => {
     const result = await runScript(`
 //@version=6
