@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Indicator, PineTS } from "pinets";
 import { upgradeLegacyPine } from "./legacy";
-import { toPineTsCandles } from "./serialize";
+import { serializeContext, toPineTsCandles } from "./serialize";
 import { syntheticCandles } from "./testing";
 
 async function lastValues(source: string): Promise<Record<string, unknown>> {
@@ -105,5 +105,28 @@ plot(ta.highest(high, len) - ta.lowest(low, len), title="Range")`;
     const expected = await lastValues(modern);
     expect(expected.RSI).toBeNumber();
     expect(await lastValues(legacy.source)).toEqual(expected);
+  });
+
+  test("draws a v4 fill and bgcolor at 90 transparency unless the colour has its own", async () => {
+    const legacy = upgradeLegacyPine(`//@version=4
+study("Bands", overlay=true)
+up = plot(close + 1)
+down = plot(close - 1)
+fill(up, down, color=close > 0 ? color.green : color.white)
+fill(up, down, color.new(color.red, 40))
+bgcolor(color.blue)`);
+    const indicator = new Indicator(legacy.source);
+    const pine = new PineTS(toPineTsCandles(syntheticCandles(30), "60"), "TEST", "60");
+    const result = serializeContext(await pine.run(indicator), indicator, {
+      durationMs: 0,
+      upgradedFromVersion: legacy.fromVersion,
+      inputWarnings: [],
+    });
+    const colors = result.plots
+      .filter((plot) => plot.style === "fill" || plot.style === "background")
+      .map((plot) => plot.points.at(-1)?.color);
+
+    // TradingView's v4 default: 90 transparency is alpha 0x1A.
+    expect(colors).toEqual(["#4CAF501A", "#F2364599", "#2962FF1A"]);
   });
 });

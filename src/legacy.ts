@@ -82,6 +82,8 @@ const COLOR_POSITION: Record<string, number> = {
   plot: 2, plotshape: 4, plotchar: 4, plotcandle: 5, plotbar: 5, fill: 2, bgcolor: 0, barcolor: 0,
 };
 const TRANSP_POSITION: Record<string, number> = { bgcolor: 1, fill: 3 };
+/** v4 and older draw fill() and bgcolor() at 90 transparency unless told otherwise. */
+const DEFAULT_TRANSP: Record<string, number> = { bgcolor: 90, fill: 90 };
 const LABEL_STYLES = /\blabel\.style_label(up|down|left|right|center)\b/g;
 const LABEL_CORNERS = /\blabel\.style_label(upper|lower)(left|right)\b/g;
 
@@ -210,17 +212,20 @@ function foldTransparency(name: string, args: Arg[]): string | null {
   if (transp === -1 && positional !== undefined && args[positional]?.name === null) {
     transp = positional;
   }
-  if (transp === -1) return null;
   let color = args.findIndex((arg) => arg.name === "color");
   const colorPosition = COLOR_POSITION[name];
   if (color === -1 && colorPosition !== undefined && args[colorPosition]?.name === null) {
     color = colorPosition;
   }
-  const level = args[transp]!.value.trim();
+  const fallback = DEFAULT_TRANSP[name];
+  if (transp === -1 && (fallback === undefined || color === -1)) return null;
+  // The default applies only to an opaque colour; one the script made transparent stays as it is.
+  const recolor = (value: string): string =>
+    transp === -1
+      ? `(color.t(${value}) == 0 ? color.new(${value}, ${fallback}) : ${value})`
+      : `color.new(${value}, ${args[transp]!.value.trim()})`;
   const next = args
-    .map((arg, index) =>
-      index === color ? { ...arg, value: `color.new(${arg.value.trim()}, ${level})` } : arg,
-    )
+    .map((arg, index) => (index === color ? { ...arg, value: recolor(arg.value.trim()) } : arg))
     .filter((_, index) => index !== transp);
   return `${name}(${next.map(printArg).join(",")})`;
 }
