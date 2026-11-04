@@ -2,6 +2,7 @@
 // One Pine run, shared by the browser worker and the server child process.
 import { Indicator, PineTS } from "pinets";
 import { upgradeLegacyPine } from "./legacy";
+import { absoluteLoopSteps } from "./loop-step";
 import type { RunReply, RunRequest } from "./protocol";
 import { createProvider, type FetchCandles } from "./provider";
 import { applyInputs, serializeContext, toRunError } from "./serialize";
@@ -14,7 +15,7 @@ export async function runPine(request: RunRequest, fetchCandles: FetchCandles): 
   const upgrade = upgradeLegacyPine(request.source);
   const data = createProvider(request, fetchCandles);
   try {
-    const indicator = new Indicator(upgrade.source);
+    const indicator = new Indicator(absoluteLoopSteps(upgrade.source));
     const inputWarnings = applyInputs(indicator, request.inputs);
     const pine = new PineTS(data.provider, request.symbol ?? "UNKNOWN", request.timeframe);
     pine.setMaxLoops(MAX_LOOPS);
