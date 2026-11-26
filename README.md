@@ -215,9 +215,38 @@ bun run preview    # serves dist/ on 5174
 
 ## Deployment
 
-`dist/` is static and uses relative asset URLs, so it can live on any static host or path. Serve it
-from an origin other than the embedding application's. The policy lives in a meta tag in
-`index.html`; `deploy/nginx.conf` shows how to repeat it as a header on a host you control.
+`dist/` is static and uses relative asset URLs, so any web server can serve it from any path.
+Serve it from a registrable domain other than the embedding application's. A subdomain of the
+application's domain is same-site with it, so a script that escaped the sandbox could set the
+application's cookies. The policy lives in a meta tag in `index.html` and holds even where the
+server sets no headers.
+
+`scripts/deploy-browser.sh` builds one commit and installs it on your own web server over SSH:
+
+```bash
+scripts/deploy-browser.sh <commit> deploy@pine.example.com /var/www/pine-runner
+```
+
+It exports the commit with `git archive` and runs `bun install --frozen-lockfile`, the tests, the
+typecheck and the build in that copy, so nothing uncommitted ships. It writes the commit to
+`commit.txt`, copies `dist/` to `releases/<commit>/` under the web root and moves the `current`
+symlink there with one rename. `PINE_RUNNER_DEPLOY_TARGET` and `PINE_RUNNER_DEPLOY_ROOT` can replace
+the last two arguments. `https://pine.example.com/commit.txt` names the live build. A rollback
+points `current` at an earlier release:
+
+```bash
+ssh deploy@pine.example.com \
+  'cd /var/www/pine-runner && ln -sfn releases/<commit> current.next && mv -T current.next current'
+```
+
+`deploy/nginx.conf` is a vhost for that layout. It repeats the policy as a header and adds HSTS,
+`nosniff` and `no-referrer`. Files under `assets/` have hashed names and are cached for a year;
+browsers revalidate `index.html` on every load, so they pick up a release at once. Port 80 serves
+the webroot for `certbot certonly --webroot` and redirects everything else to HTTPS, and certbot's
+renewal timer keeps using that webroot.
+
+AGPL-3.0 gives the users of a hosted runner the right to its source, so deploy commits that are
+public.
 
 ## Server mode
 
