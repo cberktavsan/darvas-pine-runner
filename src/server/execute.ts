@@ -22,6 +22,7 @@ export async function executeServerRun(request: ServerRunRequest): Promise<Serve
       candles: request.candles,
       timeframe: request.timeframe,
       ...(request.symbol === undefined ? {} : { symbol: request.symbol }),
+      ...(request.syminfo === undefined ? {} : { syminfo: request.syminfo }),
       ...(request.inputs === undefined ? {} : { inputs: request.inputs }),
     },
     fetchCandles,

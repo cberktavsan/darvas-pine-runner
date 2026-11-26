@@ -16,6 +16,21 @@ export interface RunnerCandles {
   volume: number[];
 }
 
+/** What the embedder knows about the chart's instrument, for `syminfo.*`. A missing field reads as na. */
+export interface SymbolMetadata {
+  /** Exchange prefix, as in `BINANCE:BTCUSDT`. */
+  prefix?: string;
+  description?: string;
+  /** TradingView symbol type: "crypto", "forex", "cfd", "stock" and so on. */
+  type?: string;
+  basecurrency?: string;
+  currency?: string;
+  /** IANA timezone of the exchange. Default "Etc/UTC". */
+  timezone?: string;
+  /** TradingView session string. Default "24x7". */
+  session?: string;
+}
+
 export interface RunRequest {
   type: "pine-runner:run";
   id: string;
@@ -24,6 +39,7 @@ export interface RunRequest {
   /** TradingView timeframe string: "1", "5", "60", "240", "D", "W", "M". */
   timeframe: string;
   symbol?: string;
+  syminfo?: SymbolMetadata;
   /**
    * Input overrides keyed by the Pine variable name (`len = input.int(...)` is keyed "len") or by
    * the declaration id (`in_0`) for an input that is not assigned to a variable. Unknown keys and
@@ -45,7 +61,14 @@ export interface InputMeta {
   minval?: number;
   maxval?: number;
   step?: number;
+  /** Allowed values; an `input.enum` lists its titles. */
   options?: unknown[];
+  group?: string;
+  inline?: string;
+  tooltip?: string;
+  confirm?: boolean;
+  /** Where TradingView shows the value: "all", "none", "data_window", "status_line" and so on. */
+  display?: string;
 }
 
 export interface PlotPoint {
@@ -53,6 +76,15 @@ export interface PlotPoint {
   /** Number for series plots, boolean for plotshape/plotchar, number[] for plotcandle/plotbar, null for na. */
   value: number | boolean | number[] | null;
   color?: string;
+  /** Set where the bar's shape, location or height differ from the plot's options, as on every `plotarrow` bar. */
+  shape?: string;
+  location?: string;
+  height?: number;
+  /** A gradient `fill()` bar: the values and colours at its top and bottom, the value is null. */
+  topValue?: number | null;
+  bottomValue?: number | null;
+  topColor?: string;
+  bottomColor?: string;
 }
 
 export interface PlotSeries {
@@ -64,17 +96,67 @@ export interface PlotSeries {
   points: PlotPoint[];
 }
 
+/** An `alertcondition()` that held on a bar, or an `alert()` call. Every bar counts, the last closed one included. */
+export interface AlertEvent {
+  /** "alertcondition" or "alert", as PineTS names the event. */
+  type: string;
+  id: string;
+  /** Open time of the bar that raised it. */
+  time: number;
+  title?: string;
+  message: string;
+  freq?: string;
+}
+
+/** A line the script wrote with `log.*`, or that PineTS printed while running it. */
+export interface LogLine {
+  level: "info" | "warning" | "error";
+  /** Open time of the bar that wrote it, when the line names one. */
+  time?: number;
+  message: string;
+}
+
+export interface StrategyTrade {
+  /** Id of the entry order (`strategy.entry("Long", ...)` is "Long"). */
+  entryId: string;
+  direction: "long" | "short";
+  quantity: number;
+  entryTime: number;
+  entryPrice: number;
+  /** Absent while the trade is open. */
+  exitId?: string;
+  exitTime?: number;
+  exitPrice?: number;
+  profit?: number;
+}
+
+export interface StrategyResult {
+  closedTrades: StrategyTrade[];
+  openTrades: StrategyTrade[];
+}
+
 export interface RunResult {
   title: string;
   shortTitle: string;
   overlay: boolean;
+  /** `format`, `precision` and `scale` of the declaration, present only when the script set them. */
+  format?: string;
+  precision?: number;
+  scale?: string;
   inputs: InputMeta[];
   plots: PlotSeries[];
-  /** Final state of label.*, line.*, box.* and table.* objects, as PineTS stores them (x in bar index unless xloc is bar_time). */
+  /** Final state of label.*, line.*, box.*, table.*, polyline.* and linefill.* objects, as PineTS stores them (x in bar index unless xloc is bar_time). */
   labels: Record<string, unknown>[];
   lines: Record<string, unknown>[];
   boxes: Record<string, unknown>[];
   tables: Record<string, unknown>[];
+  polylines: Record<string, unknown>[];
+  /** A linefill carries copies of its two lines as `line1` and `line2`. */
+  linefills: Record<string, unknown>[];
+  alerts: AlertEvent[];
+  logs: LogLine[];
+  /** Present for a `strategy()` script. */
+  strategy?: StrategyResult;
   warnings: string[];
   /** Original `//@version` when the runner rewrote a v1-v4 script to v5 before running it. */
   upgradedFromVersion: number | null;

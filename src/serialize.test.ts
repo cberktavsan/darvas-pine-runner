@@ -1,22 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { Indicator, PineTS } from "pinets";
-import { applyInputs, serializeContext, toPineTsCandles, toRunError } from "./serialize";
+import { toPineTsCandles } from "./candles";
+import { applyInputs, serializeContext, toRunError } from "./serialize";
 import { syntheticCandles as candles } from "./testing";
 
 async function runScript(source: string, count = 80) {
   const indicator = new Indicator(source);
   const pine = new PineTS(toPineTsCandles(candles(count), "60"), "TEST", "60");
   const ctx = await pine.run(indicator);
-  return serializeContext(ctx, indicator, { durationMs: 1, upgradedFromVersion: null });
+  return serializeContext(ctx, indicator, { durationMs: 1, upgradedFromVersion: null, timeframe: "60" });
 }
-
-describe("toPineTsCandles", () => {
-  test("derives closeTime from the next bar and the timeframe for the last bar", () => {
-    const rows = toPineTsCandles(candles(2), "60");
-    expect(rows[0]?.closeTime).toBe(rows[1]!.openTime - 1);
-    expect(rows[1]?.closeTime).toBe(rows[1]!.openTime + 3_600_000 - 1);
-  });
-});
 
 describe("serializeContext", () => {
   test("names the missing declaration when a script never calls indicator()", async () => {
@@ -27,7 +20,7 @@ describe("serializeContext", () => {
 //indicator("Moving Average Ribbon", overlay = true)
 plot(ta.sma(close, 20), "MA")
 `),
-    ).rejects.toThrow("The script has no indicator() declaration");
+    ).rejects.toThrow("The script has no indicator() or strategy() declaration");
   });
 
   test("keeps plots, hlines, fills and shapes with their styles", async () => {
@@ -54,6 +47,7 @@ bgcolor(r > 70 ? color.new(color.red, 85) : na)
         defval: 14,
         value: 14,
         minval: 1,
+        display: "all",
       }),
     ]);
     const byKey = Object.fromEntries(result.plots.map((plot) => [plot.key, plot]));
@@ -67,8 +61,80 @@ bgcolor(r > 70 ? color.new(color.red, 85) : na)
     expect(byKey.OB?.points.at(-1)?.value).toBe(70);
     expect(byKey.Buy?.style).toBe("shape");
     expect(byKey.Buy?.options).toMatchObject({ shape: "shape_triangle_up", location: "BelowBar" });
-    expect(byKey.plot?.style).toBe("background");
+    expect(result.plots.find((plot) => plot.style === "background")?.key).toBe("bgcolor#0");
     expect(result.plots.some((plot) => plot.key.startsWith("__"))).toBe(false);
+  });
+
+  test("returns polylines and linefills as drawings", async () => {
+    const result = await runScript(`
+//@version=6
+indicator("Shapes", overlay=true)
+if barstate.islast
+    l1 = line.new(bar_index - 10, low, bar_index, low)
+    l2 = line.new(bar_index - 10, high, bar_index, high)
+    linefill.new(l1, l2, color.new(color.blue, 80))
+    pts = array.from(chart.point.from_index(bar_index - 5, low), chart.point.from_index(bar_index, high))
+    polyline.new(pts, curved=true, line_color=color.orange)
+plot(close)
+`);
+    expect(result.polylines).toHaveLength(1);
+    expect(result.polylines[0]).toMatchObject({ curved: true, line_color: "#FF9800" });
+    expect((result.polylines[0]?.points as unknown[]).length).toBe(2);
+    expect(result.linefills).toHaveLength(1);
+    expect(result.linefills[0]).toMatchObject({ color: "#2962FF33", line1: { x1: 69 }, line2: { x2: 79 } });
+    expect(result.plots).toHaveLength(1);
+  });
+
+  test("keeps the per-bar direction and height of plotarrow", async () => {
+    const result = await runScript(`
+//@version=6
+indicator("Arrows", overlay=true)
+plotarrow(close - open, "arrow", colorup=color.teal, colordown=color.orange, maxheight=40)
+plotshape(close > open, "up", shape.triangleup, location.belowbar)
+`);
+    const [arrow, shape] = result.plots;
+    const shapes = new Set(arrow?.points.map((point) => point.shape));
+    expect(shapes).toEqual(new Set(["shape_arrow_up", "shape_arrow_down"]));
+    expect(arrow?.points.every((point) => typeof point.height === "number" && point.location)).toBe(true);
+    // A plotshape bar repeats the plot's own options, so its points stay small.
+    expect(shape?.points.some((point) => "shape" in point || "location" in point)).toBe(false);
+  });
+
+  test("keeps a gradient fill's bounds and colours on every bar", async () => {
+    const result = await runScript(`
+//@version=6
+indicator("Gradient", overlay=true)
+p1 = plot(close, "c")
+p2 = plot(ta.sma(close, 20), "s")
+fill(p1, p2, close, ta.sma(close, 20), color.new(color.green, 50), color.new(color.red, 50))
+`);
+    const last = result.plots.find((plot) => plot.style === "fill")?.points.at(-1);
+    expect(last).toMatchObject({ value: null, topColor: "#4CAF5080", bottomColor: "#F2364580" });
+    expect(last?.topValue).toBe(result.plots[0]!.points.at(-1)!.value as number);
+    expect(last?.bottomValue).toBeNumber();
+  });
+
+  test("names a declaration that uses variables and reports display settings the script set", async () => {
+    const plain = await runScript('//@version=6\nindicator("Plain")\nplot(close)');
+    expect(plain).not.toHaveProperty("format");
+    expect(plain).not.toHaveProperty("precision");
+    expect(plain).not.toHaveProperty("scale");
+
+    const result = await runScript(`
+//@version=6
+const string SHORT = "VW"
+indicator("Variable title", shorttitle=SHORT, format=format.percent, precision=2, scale=scale.left)
+plot(close)
+`);
+    expect(result).toMatchObject({ title: "Variable title", shortTitle: "VW", format: "percent", precision: 2, scale: "left" });
+  });
+
+  test("refuses an indicator(timeframe=...) other than the chart's instead of running on the chart's bars", async () => {
+    await expect(runScript('//@version=6\nindicator("HTF", timeframe="240")\nplot(close)')).rejects.toThrow(
+      'indicator(timeframe="240") is not supported yet',
+    );
+    const same = await runScript('//@version=6\nindicator("Same", timeframe="60")\nplot(close)');
+    expect(same.title).toBe("Same");
   });
 
   test("returns the final state of labels, lines and boxes without deleted objects", async () => {
@@ -123,6 +189,25 @@ plot(ta.sma(close, 50), "SMA")
   });
 });
 
+describe("serializeInputs", () => {
+  test("keeps group, inline, tooltip, confirm, display and enum options", async () => {
+    const result = await runScript(`
+//@version=6
+indicator("Grouped")
+enum Mode
+    fast = "Fast mode"
+    slow = "Slow mode"
+len = input.int(14, "Length", group="Main", inline="row", tooltip="Bars", display=display.none)
+mode = input.enum(Mode.fast, "Mode", group="Main", inline="row")
+start = input.time(timestamp("2024-01-01"), "Start", confirm=true)
+plot(ta.sma(close, len))
+`);
+    expect(result.inputs[0]).toMatchObject({ group: "Main", inline: "row", tooltip: "Bars", display: "none" });
+    expect(result.inputs[1]).toMatchObject({ type: "enum", group: "Main", options: ["Fast mode", "Slow mode"] });
+    expect(result.inputs[2]).toMatchObject({ type: "time", confirm: true });
+  });
+});
+
 describe("applyInputs", () => {
   const source = `//@version=6
 indicator("inputs")
@@ -138,6 +223,7 @@ plot(ta.sma(src, len) + input.int(5, "Inline"), "v")`;
     const result = serializeContext(await pine.run(indicator), indicator, {
       durationMs: 1,
       upgradedFromVersion: null,
+      timeframe: "60",
       inputWarnings: skipped,
     });
 

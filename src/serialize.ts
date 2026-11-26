@@ -1,33 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context, Indicator } from "pinets";
+import { sameTimeframe } from "./candles";
 import type {
+  AlertEvent,
   InputMeta,
+  LogLine,
   PlotPoint,
   PlotSeries,
   RunResult,
-  RunnerCandles,
   ScalarInput,
 } from "./protocol";
+import { serializeStrategy } from "./strategy";
 
 const DRAWING_KEYS = {
   labels: "__labels__",
   lines: "__lines__",
   boxes: "__boxes__",
   tables: "__tables__",
+  polylines: "__polylines__",
+  linefills: "__linefills__",
 } as const;
-const HIDDEN_PLOT_KEYS = new Set([
-  ...Object.values(DRAWING_KEYS),
-  "__linefills__",
-  "__polylines__",
-]);
+const HIDDEN_PLOT_KEYS = new Set<string>(Object.values(DRAWING_KEYS));
 // PineTS keeps drawings made with force_overlay=true under a second key, e.g. __labels_overlay__.
 const overlayKey = (key: string): string => key.replace(/__$/u, "_overlay__");
 for (const key of [...HIDDEN_PLOT_KEYS]) HIDDEN_PLOT_KEYS.add(overlayKey(key));
+/** A script that alerts in a loop on every bar is cut to its newest events. */
+const MAX_ALERTS = 5_000;
 
 interface PineTsPoint {
   time: number;
   value: unknown;
-  options?: { color?: unknown };
+  options?: Record<string, unknown>;
 }
 
 interface PineTsPlot {
@@ -36,50 +39,42 @@ interface PineTsPlot {
   data?: PineTsPoint[];
 }
 
-export interface PineTsCandle {
-  openTime: number;
-  closeTime: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
+/** What indicator() or strategy() declared, as PineTS keeps it. */
+interface Declaration {
+  title?: unknown;
+  shorttitle?: unknown;
+  overlay?: unknown;
+  timeframe?: unknown;
 }
 
-const TIMEFRAME_MS: Record<string, number> = {
-  "1": 60_000, "3": 180_000, "5": 300_000, "15": 900_000, "30": 1_800_000, "45": 2_700_000,
-  "60": 3_600_000, "120": 7_200_000, "180": 10_800_000, "240": 14_400_000,
-  D: 86_400_000, W: 604_800_000, M: 30 * 86_400_000,
-};
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** Rows for PineTS. closeTime is the next bar's open minus one millisecond, the TradingView convention. */
-export function toPineTsCandles(candles: RunnerCandles, timeframe: string): PineTsCandle[] {
-  const fallbackMs = TIMEFRAME_MS[timeframe] ?? 60_000;
-  const rows: PineTsCandle[] = [];
-  for (let i = 0; i < candles.time.length; i += 1) {
-    const openTime = candles.time[i]!;
-    const nextOpen = candles.time[i + 1] ?? openTime + fallbackMs;
-    rows.push({
-      openTime,
-      closeTime: nextOpen - 1,
-      open: candles.open[i]!,
-      high: candles.high[i]!,
-      low: candles.low[i]!,
-      close: candles.close[i]!,
-      volume: candles.volume[i]!,
-    });
-  }
-  return rows;
+const finite = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+function pointValue(raw: unknown): PlotPoint["value"] {
+  if (typeof raw === "number") return finite(raw);
+  if (typeof raw === "boolean") return raw;
+  if (Array.isArray(raw)) return raw.map((item) => (typeof item === "number" ? item : NaN));
+  return null;
 }
 
-function serializePoint(point: PineTsPoint): PlotPoint {
-  const raw = point.value;
-  let value: PlotPoint["value"] = null;
-  if (typeof raw === "number") value = Number.isFinite(raw) ? raw : null;
-  else if (typeof raw === "boolean") value = raw;
-  else if (Array.isArray(raw)) value = raw.map((item) => (typeof item === "number" ? item : NaN));
-  const color = point.options?.color;
-  return typeof color === "string" && color.length > 0 ? { time: point.time, value, color } : { time: point.time, value };
+/** A gradient fill() keeps its bounds and colours per bar. */
+function gradient(options: Record<string, unknown>): Pick<PlotPoint, "topValue" | "bottomValue" | "topColor" | "bottomColor"> {
+  const { top_value: top, bottom_value: bottom, top_color: topColor, bottom_color: bottomColor } = options;
+  if (typeof topColor !== "string" || typeof bottomColor !== "string") return {};
+  return { topValue: finite(top), bottomValue: finite(bottom), topColor, bottomColor };
+}
+
+/** A point keeps its colour, and the shape, location and height where they differ from the plot's (plotarrow sets them per bar). */
+function serializePoint(point: PineTsPoint, plotOptions: Record<string, unknown>): PlotPoint {
+  const out: PlotPoint = { time: point.time, value: pointValue(point.value), ...gradient(point.options ?? {}) };
+  const { color, shape, location, height } = point.options ?? {};
+  if (typeof color === "string" && color.length > 0) out.color = color;
+  if (typeof shape === "string" && shape !== plotOptions.shape) out.shape = shape;
+  if (typeof location === "string" && location !== plotOptions.location) out.location = location;
+  if (typeof height === "number" && height !== plotOptions.height) out.height = height;
+  return out;
 }
 
 function serializePlot(key: string, plot: PineTsPlot): PlotSeries {
@@ -91,7 +86,7 @@ function serializePlot(key: string, plot: PineTsPlot): PlotSeries {
     title: typeof plot.title === "string" ? plot.title : key,
     style,
     options,
-    points: (plot.data ?? []).map(serializePoint),
+    points: (plot.data ?? []).map((point) => serializePoint(point, options)),
   };
 }
 
@@ -128,6 +123,8 @@ export function applyInputs(
   return skipped;
 }
 
+const INPUT_TEXT_FIELDS = ["group", "inline", "tooltip", "display"] as const;
+
 export function serializeInputs(indicator: Indicator): InputMeta[] {
   return indicator.getInputsMeta().map((meta) => {
     const m = meta as unknown as Record<string, unknown>;
@@ -145,27 +142,85 @@ export function serializeInputs(indicator: Indicator): InputMeta[] {
     if (typeof m.maxval === "number") out.maxval = m.maxval;
     if (typeof m.step === "number") out.step = m.step;
     if (Array.isArray(m.options)) out.options = m.options;
+    for (const field of INPUT_TEXT_FIELDS) {
+      const value = m[field];
+      if (typeof value === "string") out[field] = value;
+    }
+    if (typeof m.confirm === "boolean") out.confirm = m.confirm;
     return out;
   });
 }
 
-export function serializeContext(
-  ctx: Context,
-  indicator: Indicator,
-  meta: { durationMs: number; upgradedFromVersion: number | null; inputWarnings?: string[] },
-): RunResult {
-  const plots = ctx.plots as Record<string, PineTsPlot>;
-  const declaration = ctx.indicator as
-    | { title?: string; shorttitle?: string; overlay?: boolean }
-    | undefined;
-  // A script that never called indicator() has no declaration; Pine itself refuses such a script.
-  if (!declaration) {
-    throw new Error("The script has no indicator() declaration. Add one before the first plot.");
-  }
+// Reading the declaration's arguments parses the script once more, 3 to 7 ms for 300 lines, so
+// only a script that names one of them pays for it.
+const DISPLAY_ARGUMENT = /\b(?:format|precision|scale)\b/u;
+
+/**
+ * The declaration's `format`, `precision` and `scale` when the script set them. PineTS fills in
+ * defaults (precision 10, for one), so a value equal to the default is left out.
+ */
+function displaySettings(indicator: Indicator): Pick<RunResult, "format" | "precision" | "scale"> {
+  if (typeof indicator.source !== "string" || !DISPLAY_ARGUMENT.test(indicator.source)) return {};
+  const defaults = new Map(indicator.getPropsMeta().map((prop) => [prop.name, prop.defval]));
+  const set = (name: string): unknown => {
+    const value = indicator.prop[name];
+    return value === defaults.get(name) ? undefined : value;
+  };
+  const format = set("format");
+  const precision = set("precision");
+  const scale = set("scale");
   return {
-    title: declaration.title ?? "",
-    shortTitle: declaration.shorttitle ?? "",
+    ...(typeof format === "string" ? { format } : {}),
+    ...(typeof precision === "number" ? { precision } : {}),
+    ...(typeof scale === "string" ? { scale } : {}),
+  };
+}
+
+/** indicator() or strategy(); Pine itself refuses a script that calls neither. */
+function declarationOf(ctx: Context, chartTimeframe: string): Declaration {
+  const declaration = (ctx.indicator ?? ctx.strategy?.config) as Declaration | undefined;
+  if (!declaration) {
+    throw new Error("The script has no indicator() or strategy() declaration. Add one before the first plot.");
+  }
+  const timeframe = text(declaration.timeframe);
+  // PineTS ignores the argument and runs on the chart's bars, which would give wrong values silently.
+  if (timeframe !== "" && !sameTimeframe(timeframe, chartTimeframe)) {
+    throw new Error(
+      `indicator(timeframe="${timeframe}") is not supported yet. Remove the timeframe argument to run on the chart's timeframe.`,
+    );
+  }
+  return declaration;
+}
+
+function serializeAlerts(alerts: Context["alerts"]): AlertEvent[] {
+  return alerts.slice(-MAX_ALERTS).map((alert) => ({
+    type: alert.type,
+    id: alert.id,
+    time: alert.time,
+    message: text(alert.message),
+    ...(typeof alert.title === "string" ? { title: alert.title } : {}),
+    ...(typeof alert.freq === "string" ? { freq: alert.freq } : {}),
+  }));
+}
+
+export interface SerializeMeta {
+  durationMs: number;
+  upgradedFromVersion: number | null;
+  /** The chart's timeframe, which an indicator(timeframe=...) argument must match. */
+  timeframe: string;
+  inputWarnings?: string[];
+  logs?: LogLine[];
+}
+
+export function serializeContext(ctx: Context, indicator: Indicator, meta: SerializeMeta): RunResult {
+  const plots = ctx.plots as Record<string, PineTsPlot>;
+  const declaration = declarationOf(ctx, meta.timeframe);
+  const strategy = ctx.strategy ? serializeStrategy(ctx.strategy) : undefined;
+  return {
+    title: text(declaration.title),
+    shortTitle: text(declaration.shorttitle),
     overlay: declaration.overlay === true,
+    ...displaySettings(indicator),
     inputs: serializeInputs(indicator),
     plots: Object.entries(plots)
       .filter(([key]) => !HIDDEN_PLOT_KEYS.has(key))
@@ -174,6 +229,11 @@ export function serializeContext(
     lines: drawings(plots, DRAWING_KEYS.lines),
     boxes: drawings(plots, DRAWING_KEYS.boxes),
     tables: drawings(plots, DRAWING_KEYS.tables),
+    polylines: drawings(plots, DRAWING_KEYS.polylines),
+    linefills: drawings(plots, DRAWING_KEYS.linefills),
+    alerts: serializeAlerts(ctx.alerts),
+    logs: meta.logs ?? [],
+    ...(strategy ? { strategy } : {}),
     warnings: [...(meta.inputWarnings ?? []), ...ctx.warnings.map((warning) => warning.message)],
     upgradedFromVersion: meta.upgradedFromVersion,
     durationMs: meta.durationMs,

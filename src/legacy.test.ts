@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Indicator, PineTS } from "pinets";
 import { upgradeLegacyPine } from "./legacy";
-import { serializeContext, toPineTsCandles } from "./serialize";
+import { toPineTsCandles } from "./candles";
+import { serializeContext } from "./serialize";
 import { syntheticCandles } from "./testing";
 
 async function lastValues(source: string): Promise<Record<string, unknown>> {
@@ -120,6 +121,7 @@ bgcolor(color.blue)`);
     const result = serializeContext(await pine.run(indicator), indicator, {
       durationMs: 0,
       upgradedFromVersion: legacy.fromVersion,
+      timeframe: "60",
       inputWarnings: [],
     });
     const colors = result.plots

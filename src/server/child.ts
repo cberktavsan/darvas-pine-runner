@@ -5,6 +5,10 @@
 import { isServerRunRequest, type ServerRunResponse } from "./contract";
 import { executeServerRun } from "./execute";
 
+// stdout carries only the answer. runPine collects a script's console output into the result;
+// anything printed outside a run goes to stderr, which the server drops.
+console.log = console.info = console.debug = console.error;
+
 async function respond(): Promise<ServerRunResponse> {
   const request: unknown = JSON.parse(await new Response(Deno.stdin.readable).text());
   if (!isServerRunRequest(request)) return { ok: false, error: { message: "Invalid run request" } };

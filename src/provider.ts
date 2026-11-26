@@ -2,9 +2,9 @@
 // The data source PineTS reads from. The chart series comes from the run request; any other
 // symbol or timeframe (`request.security`) is asked of the embedding page, because the runner
 // itself has no network access.
-import type { IProvider, ISymbolInfo, Kline } from "pinets";
-import type { DataRequest, RunRequest, RunnerCandles } from "./protocol";
-import { toPineTsCandles } from "./serialize";
+import { splitTickerModifier, type IProvider, type ISymbolInfo, type Kline } from "pinets";
+import { heikinAshi, sameTimeframe, toPineTsCandles, type PineTsCandle } from "./candles";
+import type { DataRequest, RunRequest, RunnerCandles, SymbolMetadata } from "./protocol";
 
 const MAX_DATA_REQUESTS = 12;
 
@@ -13,10 +13,11 @@ export type FetchCandles = (
 ) => Promise<RunnerCandles>;
 
 const bareSymbol = (tickerId: string): string => tickerId.slice(tickerId.lastIndexOf(":") + 1);
-const bareTimeframe = (timeframe: string): string => timeframe.replace(/^1(?=[DWM]$)/, "");
+const prefixOf = (tickerId: string): string =>
+  tickerId.includes(":") ? tickerId.slice(0, tickerId.lastIndexOf(":")) : "";
 
-function toKlines(candles: RunnerCandles, timeframe: string): Kline[] {
-  return toPineTsCandles(candles, timeframe).map((row) => ({
+function toKlines(rows: PineTsCandle[]): Kline[] {
+  return rows.map((row) => ({
     ...row,
     quoteAssetVolume: 0,
     numberOfTrades: 0,
@@ -43,19 +44,24 @@ export function inferMintick(closes: number[]): number {
   return 10 ** -Math.min(decimals, 8);
 }
 
-function symbolInfo(symbol: string, mintick: number): ISymbolInfo {
+const text = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
+
+/** `syminfo.*` for a ticker. What the embedder did not say is na: "" for text, NaN for numbers. */
+function symbolInfo(ticker: string, prefix: string, meta: SymbolMetadata, mintick: number): ISymbolInfo {
+  const na = Number.NaN;
   return {
-    ticker: symbol, tickerid: symbol, prefix: "", root: symbol, description: symbol,
-    type: "crypto", main_tickerid: symbol, current_contract: "", isin: "",
-    basecurrency: "", currency: "", timezone: "Etc/UTC", country: "",
-    mintick, pricescale: Math.round(1 / mintick), minmove: 1, pointvalue: 1, mincontract: 0,
-    session: "24x7", volumetype: "base", expiration_date: 0,
-    employees: 0, industry: "", sector: "", shareholders: 0,
-    shares_outstanding_float: 0, shares_outstanding_total: 0,
-    recommendations_buy: 0, recommendations_buy_strong: 0, recommendations_date: 0,
-    recommendations_hold: 0, recommendations_sell: 0, recommendations_sell_strong: 0,
-    recommendations_total: 0, target_price_average: 0, target_price_date: 0,
-    target_price_estimates: 0, target_price_high: 0, target_price_low: 0, target_price_median: 0,
+    ticker, tickerid: prefix ? `${prefix}:${ticker}` : ticker, prefix, root: ticker,
+    description: text(meta.description, ticker), type: text(meta.type), main_tickerid: ticker,
+    current_contract: "", isin: "", basecurrency: text(meta.basecurrency), currency: text(meta.currency),
+    timezone: text(meta.timezone, "Etc/UTC"), country: "",
+    mintick, pricescale: Math.round(1 / mintick), minmove: 1, pointvalue: 1, mincontract: na,
+    session: text(meta.session, "24x7"), volumetype: "base", expiration_date: na,
+    employees: na, industry: "", sector: "", shareholders: na,
+    shares_outstanding_float: na, shares_outstanding_total: na,
+    recommendations_buy: na, recommendations_buy_strong: na, recommendations_date: na,
+    recommendations_hold: na, recommendations_sell: na, recommendations_sell_strong: na,
+    recommendations_total: na, target_price_average: na, target_price_date: na,
+    target_price_estimates: na, target_price_high: na, target_price_low: na, target_price_median: na,
   };
 }
 
@@ -67,41 +73,61 @@ export interface RunProvider {
 
 export function createProvider(request: RunRequest, fetchCandles: FetchCandles): RunProvider {
   const symbol = request.symbol ?? "UNKNOWN";
-  const chart = toKlines(request.candles, request.timeframe);
+  const chart = toPineTsCandles(request.candles, request.timeframe);
   const mintick = inferMintick(request.candles.close);
-  const fetched = new Map<string, Promise<Kline[]>>();
+  const fetched = new Map<string, Promise<PineTsCandle[]>>();
   const failures: string[] = [];
-  // PineTS never settles a run whose data source rejects, so a failed request resolves to no
-  // bars and the caller reports `failures` once the run returns.
-  const failed = (message: string): Kline[] => {
+  // PineTS stops a run at the first series that fails to load. A failed request resolves to no
+  // bars instead, so the run goes on and one pass names every series the script reads; the
+  // caller reports `failures` once the run returns.
+  const failed = (message: string): PineTsCandle[] => {
     failures.push(message);
     return [];
+  };
+
+  const series = (wanted: string, timeframe: string, limit?: number, from?: number, to?: number) => {
+    const key = `${wanted}|${timeframe}|${limit ?? ""}|${from ?? ""}|${to ?? ""}`;
+    let pending = fetched.get(key);
+    if (!pending) {
+      if (fetched.size >= MAX_DATA_REQUESTS) {
+        return Promise.resolve(failed(`request.security: more than ${MAX_DATA_REQUESTS} data requests in one run`));
+      }
+      const query = { symbol: wanted, timeframe, ...(limit ? { limit } : {}), ...(from ? { from } : {}), ...(to ? { to } : {}) };
+      pending = fetchCandles(query).then(
+        (candles) => toPineTsCandles(candles, timeframe),
+        (error: unknown) => failed(error instanceof Error ? error.message : String(error)),
+      );
+      fetched.set(key, pending);
+    }
+    return pending;
+  };
+
+  // The chart's ticker under any prefix is the chart's symbol, named the way the embedder named
+  // it: the tickerid "BINANCE:BTCUSDT" of a "spot:BTCUSDT" chart reads "spot:BTCUSDT" again.
+  const chartTicker = bareSymbol(symbol);
+  const resolve = (tickerId: string): string => {
+    const ticker = bareSymbol(tickerId) || chartTicker;
+    return ticker === chartTicker ? symbol : ticker;
   };
 
   const provider: IProvider = {
     configure() {},
     async getSymbolInfo(tickerId) {
-      return symbolInfo(bareSymbol(tickerId) || symbol, mintick);
+      const { symbol: plain } = splitTickerModifier(tickerId);
+      const wanted = resolve(plain);
+      if (wanted !== symbol) return symbolInfo(wanted, prefixOf(plain), {}, mintick);
+      const meta = request.syminfo ?? {};
+      return symbolInfo(chartTicker, text(meta.prefix), meta, mintick);
     },
+    // A ";heikinashi" ticker (ticker.heikinashi) is the plain series turned into Heikin Ashi bars.
     async getMarketData(tickerId, timeframe, limit, from, to) {
-      const wanted = bareSymbol(tickerId) || symbol;
-      if (wanted === symbol && bareTimeframe(timeframe) === bareTimeframe(request.timeframe)) {
-        return inRange(chart, limit, from, to);
+      const { symbol: plain, modifier } = splitTickerModifier(tickerId);
+      const wanted = resolve(plain);
+      const shape = modifier === "heikinashi" ? heikinAshi : (rows: PineTsCandle[]) => rows;
+      if (wanted === symbol && sameTimeframe(timeframe, request.timeframe)) {
+        return inRange(toKlines(shape(chart)), limit, from, to);
       }
-      const key = `${wanted}|${timeframe}|${limit ?? ""}|${from ?? ""}|${to ?? ""}`;
-      let pending = fetched.get(key);
-      if (!pending) {
-        if (fetched.size >= MAX_DATA_REQUESTS) {
-          return failed(`request.security: more than ${MAX_DATA_REQUESTS} data requests in one run`);
-        }
-        const query = { symbol: wanted, timeframe, ...(limit ? { limit } : {}), ...(from ? { from } : {}), ...(to ? { to } : {}) };
-        pending = fetchCandles(query).then(
-          (candles) => toKlines(candles, timeframe),
-          (error: unknown) => failed(error instanceof Error ? error.message : String(error)),
-        );
-        fetched.set(key, pending);
-      }
-      return pending;
+      return toKlines(shape(await series(wanted, timeframe, limit, from, to)));
     },
   };
   return { provider, failures };

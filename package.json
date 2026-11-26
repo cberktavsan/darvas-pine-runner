@@ -14,7 +14,7 @@
     "build:server": "bun build src/server/child.ts src/server/main.ts --outdir dist-server --target browser --format esm"
   },
   "dependencies": {
-    "pinets": "0.10.0"
+    "pinets": "0.13.1"
   },
   "devDependencies": {
     "@types/bun": "1.4.2",

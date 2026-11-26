@@ -77,6 +77,7 @@ Sent once after the page loads. Carries `protocol` (currently `2`) and the `pine
 | `candles` | columnar OHLCV | `time` is the bar open time in milliseconds since epoch. All columns share one length. |
 | `timeframe` | string | TradingView format: `1`, `5`, `15`, `60`, `240`, `D`, `W`, `M`. |
 | `symbol` | string, optional | Exposed to the script as `syminfo.ticker`. |
+| `syminfo` | object, optional | `prefix`, `description`, `type`, `basecurrency`, `currency`, `timezone`, `session` of the chart's instrument. `syminfo.tickerid` is `prefix:symbol`. A field left out reads as na (`""`); timezone and session default to `Etc/UTC` and `24x7`. Fundamentals are always na. |
 | `inputs` | object, optional | Input overrides keyed by the Pine variable name. |
 | `timeoutMs` | number, optional | Default 10000, maximum 60000. |
 
@@ -88,19 +89,32 @@ Runs execute one at a time in arrival order.
 
 `result` contains:
 
-- `title`, `shortTitle`, `overlay` from the `indicator()` declaration.
+- `title`, `shortTitle`, `overlay` from the `indicator()` or `strategy()` declaration, and
+  `format`, `precision` and `scale` when the script set them.
 - `inputs`: one entry per `input.*` call with `id`, `varId`, `title`, `type`, `defval`, bounds,
-  `options`, and `value`, the value this run used. An override in the request's `inputs` that names
-  no input or that the input rejects is skipped and listed in `warnings`.
+  `options` (an `input.enum` lists its titles), `group`, `inline`, `tooltip`, `confirm`, `display`,
+  and `value`, the value this run used. An override in the request's `inputs` that names no input
+  or that the input rejects is skipped and listed in `warnings`.
 - `plots`: every visual call in declaration order. `style` is the PineTS style token: `line`,
   `style_histogram`, `style_columns`, `style_area`, `style_stepline`, `style_circles`,
   `style_cross`, `hline`, `fill`, `shape`, `char`, `background`, `barcolor`, `candle`, `bar`.
   `options` holds the remaining call arguments (`color`, `linewidth`, `plot1`/`plot2` for fills,
   `shape`/`location`/`text` for shapes). `points` has one entry per bar with `value` as a number,
   a boolean for shapes and chars, a four-number array for candles, or `null` for `na`. A point's
-  `color` is present when the script coloured that bar.
-- `labels`, `lines`, `boxes`, `tables`: the final state of drawing objects, as PineTS stores them.
-  `x` coordinates are bar indexes unless the object's `xloc` is `bt` (bar time).
+  `color` is present when the script coloured that bar; `shape`, `location` and `height` are
+  present where they differ from the plot's options, as on every `plotarrow` bar.
+- `labels`, `lines`, `boxes`, `tables`, `polylines`, `linefills`: the final state of drawing
+  objects, as PineTS stores them. `x` coordinates are bar indexes unless the object's `xloc` is
+  `bt` (bar time). A linefill carries copies of its lines as `line1` and `line2`.
+- `alerts`: every bar's `alertcondition()` events (when the condition held) and `alert()` calls,
+  with `type`, `id`, `time` (the bar's open), `title`, `message` and `freq`. PineTS would record
+  them on the realtime bar only; the runner asks for all of them. At most the newest 5,000.
+- `logs`: the script's `log.info`, `log.warning` and `log.error` lines as `{ level, time, message }`,
+  the newest 1,000. The runner collects everything printed to the console during a run, so a
+  script never writes to the page's console or to the server child's stdout.
+- `strategy`: for a `strategy()` script, `closedTrades` and `openTrades`, each with `entryId`,
+  `direction`, `quantity`, `entryTime`, `entryPrice` and, once closed, `exitId`, `exitTime`,
+  `exitPrice` and `profit`.
 - `warnings`: runtime warnings PineTS collected.
 - `upgradedFromVersion`: the script's original `//@version` when the runner rewrote it, else `null`.
 - `durationMs`: wall-clock time of the run.
@@ -130,6 +144,25 @@ request and never asked for.
 
 The embedder decides what it serves. Treat the request as untrusted input: it comes from a user
 script, so validate the symbol and timeframe and serve only data the user may read.
+
+## What the runner adds to PineTS
+
+The runner pins PineTS 0.13.1 and works around what that release gets wrong or cannot serve:
+
+- `for i = a to b by -1` counts the wrong way in PineTS; `src/loop-step.ts` passes the step's size.
+- The bare `ta.tr` reads as `ta.tr(true)`; `src/true-range.ts` writes out `ta.tr(false)`, so the
+  first bar is na as in Pine.
+- `ticker.heikinashi()` series are built by the provider from the plain candles. Renko, Kagi,
+  Line Break and Point & Figure tickers, library `import`s and an `indicator(timeframe=...)` other
+  than the chart's fail with a message that names them (`src/unsupported.ts`, `src/serialize.ts`),
+  because PineTS would silently run them on standard chart bars or fail to transpile them.
+- `time_close` is the next bar's open, as on TradingView.
+
+Known gaps left in PineTS 0.13.1, fixed in its unreleased 0.14.0: `a == (b == c)` drops the
+parentheses (so `barstate.isfirst == (bar_index == 0)` is false), `ta.supertrend`'s direction is na
+on its warm-up bars where TradingView says 1, and `alertcondition()` messages keep their
+`{{close}}` placeholders. PineTS 0.14.0 refuses scripts without `//@version`, so upgrading to it
+needs the runner to add the version line TradingView assumes for those scripts.
 
 ## Legacy scripts
 
@@ -166,8 +199,9 @@ from an origin other than the embedding application's. The policy lives in a met
   starting Deno again.
 - `child.js`, which runs one script. The server starts it for every request with an empty
   environment and no permission except reading one PineTS switch by name. It has no network, no
-  file system and no subprocesses, reads the request from stdin and writes the answer to stdout.
-  The server kills it after 10 seconds.
+  file system and no subprocesses, reads the request from stdin and writes the answer to stdout,
+  which carries nothing else: a script's console output goes into `logs`, and anything printed
+  outside a run goes to stderr, which the server drops. The server kills it after 10 seconds.
 
 Settings: `PINE_RUNNER_TOKEN` (required, 32 characters or more), `PINE_RUNNER_HOST` (default
 `127.0.0.1`), `PINE_RUNNER_PORT` (default `8787`), `PINE_RUNNER_CONCURRENCY` (default `2`).
@@ -175,7 +209,7 @@ Settings: `PINE_RUNNER_TOKEN` (required, 32 characters or more), `PINE_RUNNER_HO
 ```
 POST /run            Authorization: Bearer <token>
 { "source": "...", "candles": { "time": [...], ... }, "timeframe": "60", "symbol": "BTCUSDT",
-  "inputs": { "len": 21 }, "series": [] }
+  "syminfo": { "prefix": "BINANCE", "type": "crypto" }, "inputs": { "len": 21 }, "series": [] }
 ```
 
 The answer is `{ "ok": true, "result": RunResult }`, `{ "ok": false, "error": RunError }`, or

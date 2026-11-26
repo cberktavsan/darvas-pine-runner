@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HTTP contract of the server runner. The caller posts a script with candles and gets the same
 // RunResult the browser runner returns.
-import { isCandles, type RunError, type RunResult, type RunnerCandles, type ScalarInput } from "../protocol";
+import {
+  isCandles,
+  type RunError,
+  type RunResult,
+  type RunnerCandles,
+  type ScalarInput,
+  type SymbolMetadata,
+} from "../protocol";
 
 /** Another series the script read with `request.security`. */
 export interface SeriesQuery {
@@ -18,6 +25,7 @@ export interface ServerRunRequest {
   candles: RunnerCandles;
   timeframe: string;
   symbol?: string;
+  syminfo?: SymbolMetadata;
   inputs?: Record<string, ScalarInput>;
   /** Series the caller already fetched, answering `needs` of an earlier attempt. */
   series?: (SeriesQuery & { candles: RunnerCandles })[];
@@ -43,6 +51,7 @@ export function isServerRunRequest(value: unknown): value is ServerRunRequest {
     typeof m.source === "string" &&
     typeof m.timeframe === "string" &&
     isCandles(m.candles) &&
+    (m.syminfo === undefined || (!!m.syminfo && typeof m.syminfo === "object")) &&
     (series === undefined ||
       (Array.isArray(series) &&
         series.every(

@@ -42,7 +42,15 @@ describe("executeServerRun", () => {
     const request: ServerRunRequest = { ...base, source: "plot(close)" };
     expect(isServerRunRequest(request)).toBe(true);
     expect(isServerRunRequest({ ...request, series: [{ symbol: "X", timeframe: "D", candles }] })).toBe(true);
-    for (const bad of [null, { ...request, source: 1 }, { ...request, candles: {} }, { ...request, series: [{}] }]) {
+    expect(isServerRunRequest({ ...request, syminfo: { prefix: "OKX", currency: "USDT" } })).toBe(true);
+    const malformed = [
+      null,
+      { ...request, source: 1 },
+      { ...request, candles: {} },
+      { ...request, series: [{}] },
+      { ...request, syminfo: "OKX" },
+    ];
+    for (const bad of malformed) {
       expect(isServerRunRequest(bad)).toBe(false);
     }
   });

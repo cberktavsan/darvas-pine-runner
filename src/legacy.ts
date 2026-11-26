@@ -92,8 +92,8 @@ interface Masked {
   parts: string[];
 }
 
-/** Replaces string literals and comments with placeholders so rewrites only touch code. */
-function mask(source: string): Masked {
+/** Replaces string literals and comments with placeholders so rewrites only touch code. Lines stay where they were. */
+export function mask(source: string): Masked {
   const parts: string[] = [];
   let text = "";
   let i = 0;
@@ -122,7 +122,7 @@ function mask(source: string): Masked {
   return { text, parts };
 }
 
-function unmask(masked: Masked): string {
+export function unmask(masked: Masked): string {
   return masked.text.replace(
     new RegExp(`${MASK_OPEN}(\\d+)${MASK_CLOSE}`, "g"),
     (_, index: string) => masked.parts[Number(index)] ?? "",
