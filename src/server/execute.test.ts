@@ -38,6 +38,23 @@ describe("executeServerRun", () => {
     expect(second.result.plots[0]?.title).toBe("Daily");
   });
 
+  test("asks for the declared timeframe's bars and returns values on the chart's bars", async () => {
+    const source = '//@version=6\nindicator("Daily", timeframe="D")\nplot(close, "Close")';
+    const first = await executeServerRun({ ...base, source });
+    if (first.ok || !("needs" in first)) throw new Error("expected needs");
+    expect(first.needs).toEqual([{ symbol: "BTCUSDT", timeframe: "D" }]);
+
+    // Daily bars past the chart's end are left out, like the day still open when it ends.
+    const daily = syntheticCandles(30, 86_400_000);
+    const second = await executeServerRun({ ...base, source, series: [{ ...first.needs[0]!, candles: daily }] });
+    if (!second.ok) throw new Error("expected a result");
+    const points = second.result.plots[0]!.points;
+    expect(points.map((point) => point.time)).toEqual(candles.time);
+    // 300 hourly bars hold 12 whole days; each one shows on its last hour.
+    expect(points[23]?.value).toBe(daily.close[0]!);
+    expect(points.filter((point) => point.value !== null)).toHaveLength(12);
+  });
+
   test("accepts only well-formed requests", () => {
     const request: ServerRunRequest = { ...base, source: "plot(close)" };
     expect(isServerRunRequest(request)).toBe(true);

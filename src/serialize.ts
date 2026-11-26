@@ -66,11 +66,25 @@ function gradient(options: Record<string, unknown>): Pick<PlotPoint, "topValue" 
   return { topValue: finite(top), bottomValue: finite(bottom), topColor, bottomColor };
 }
 
-/** A point keeps its colour, and the shape, location and height where they differ from the plot's (plotarrow sets them per bar). */
+const colorOf = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+/** A bar's colour, and a plotcandle bar's wick and border colours. */
+function colors(options: Record<string, unknown>): Pick<PlotPoint, "color" | "wickColor" | "borderColor"> {
+  const color = colorOf(options.color);
+  const wickColor = colorOf(options.wickcolor);
+  const borderColor = colorOf(options.bordercolor);
+  return { ...(color ? { color } : {}), ...(wickColor ? { wickColor } : {}), ...(borderColor ? { borderColor } : {}) };
+}
+
+/**
+ * A point keeps its colours, and the shape, location and height where they differ from the
+ * plot's (plotarrow sets them per bar).
+ */
 function serializePoint(point: PineTsPoint, plotOptions: Record<string, unknown>): PlotPoint {
-  const out: PlotPoint = { time: point.time, value: pointValue(point.value), ...gradient(point.options ?? {}) };
-  const { color, shape, location, height } = point.options ?? {};
-  if (typeof color === "string" && color.length > 0) out.color = color;
+  const options = point.options ?? {};
+  const out: PlotPoint = { time: point.time, value: pointValue(point.value), ...colors(options), ...gradient(options) };
+  const { shape, location, height } = options;
   if (typeof shape === "string" && shape !== plotOptions.shape) out.shape = shape;
   if (typeof location === "string" && location !== plotOptions.location) out.location = location;
   if (typeof height === "number" && height !== plotOptions.height) out.height = height;
@@ -177,16 +191,17 @@ function displaySettings(indicator: Indicator): Pick<RunResult, "format" | "prec
 }
 
 /** indicator() or strategy(); Pine itself refuses a script that calls neither. */
-function declarationOf(ctx: Context, chartTimeframe: string): Declaration {
+function declarationOf(ctx: Context, runTimeframe: string): Declaration {
   const declaration = (ctx.indicator ?? ctx.strategy?.config) as Declaration | undefined;
   if (!declaration) {
     throw new Error("The script has no indicator() or strategy() declaration. Add one before the first plot.");
   }
   const timeframe = text(declaration.timeframe);
-  // PineTS ignores the argument and runs on the chart's bars, which would give wrong values silently.
-  if (timeframe !== "" && !sameTimeframe(timeframe, chartTimeframe)) {
+  // The runner reads the argument from the source before the run (src/timeframe.ts). One it could
+  // not read, such as a variable, would leave the script on the wrong bars without a word.
+  if (timeframe !== "" && !sameTimeframe(timeframe, runTimeframe)) {
     throw new Error(
-      `indicator(timeframe="${timeframe}") is not supported yet. Remove the timeframe argument to run on the chart's timeframe.`,
+      `indicator(timeframe=...) needs the timeframe written as a string, as in timeframe="${timeframe}".`,
     );
   }
   return declaration;
@@ -206,7 +221,7 @@ function serializeAlerts(alerts: Context["alerts"]): AlertEvent[] {
 export interface SerializeMeta {
   durationMs: number;
   upgradedFromVersion: number | null;
-  /** The chart's timeframe, which an indicator(timeframe=...) argument must match. */
+  /** The timeframe the script ran on, which its indicator(timeframe=...) argument must match. */
   timeframe: string;
   inputWarnings?: string[];
   logs?: LogLine[];

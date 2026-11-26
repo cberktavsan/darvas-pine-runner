@@ -85,6 +85,9 @@ export interface PlotPoint {
   bottomValue?: number | null;
   topColor?: string;
   bottomColor?: string;
+  /** A `plotcandle` bar's own wick and border colours, present when the script coloured that bar, as `color` is. */
+  wickColor?: string;
+  borderColor?: string;
 }
 
 export interface PlotSeries {

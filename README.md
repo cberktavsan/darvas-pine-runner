@@ -101,7 +101,8 @@ Runs execute one at a time in arrival order.
   `options` holds the remaining call arguments (`color`, `linewidth`, `plot1`/`plot2` for fills,
   `shape`/`location`/`text` for shapes). `points` has one entry per bar with `value` as a number,
   a boolean for shapes and chars, a four-number array for candles, or `null` for `na`. A point's
-  `color` is present when the script coloured that bar; `shape`, `location` and `height` are
+  `color`, and a `plotcandle` point's `wickColor` and `borderColor`, are present when the script
+  coloured that bar (absent when the bar's colour is na); `shape`, `location` and `height` are
   present where they differ from the plot's options, as on every `plotarrow` bar.
 - `labels`, `lines`, `boxes`, `tables`, `polylines`, `linefills`: the final state of drawing
   objects, as PineTS stores them. `x` coordinates are bar indexes unless the object's `xloc` is
@@ -122,7 +123,8 @@ Runs execute one at a time in arrival order.
 ### `pine-runner:data-request` (runner to host) and `pine-runner:data-response` (host to runner)
 
 The runner has no network access. When a script reads another symbol or timeframe with
-`request.security()`, the runner asks the embedding page for those candles:
+`request.security()`, or declares `indicator(timeframe=...)` (see below), the runner asks the
+embedding page for those candles:
 
 ```json
 { "type": "pine-runner:data-request", "runId": "run-1", "requestId": "data-1",
@@ -153,16 +155,43 @@ The runner pins PineTS 0.13.1 and works around what that release gets wrong or c
 - The bare `ta.tr` reads as `ta.tr(true)`; `src/true-range.ts` writes out `ta.tr(false)`, so the
   first bar is na as in Pine.
 - `ticker.heikinashi()` series are built by the provider from the plain candles. Renko, Kagi,
-  Line Break and Point & Figure tickers, library `import`s and an `indicator(timeframe=...)` other
-  than the chart's fail with a message that names them (`src/unsupported.ts`, `src/serialize.ts`),
-  because PineTS would silently run them on standard chart bars or fail to transpile them.
+  Line Break and Point & Figure tickers and library `import`s fail with a message that names them
+  (`src/unsupported.ts`), because PineTS would silently run them on standard chart bars or fail
+  to transpile them.
+- `indicator(timeframe="D", timeframe_gaps=...)` runs the script on that timeframe of the chart
+  symbol, which the runner asks for with one data request, and moves the values onto the chart's
+  bars as TradingView shows them (`src/timeframe.ts`). PineTS ignores the argument and would run
+  on the chart's bars. A script bar's value appears on the last chart bar inside it: on a higher
+  timeframe the bar that closes it, on a lower one the last intrabar. With gaps, the default, the
+  other chart bars are na and a bar still open when the chart ends shows nothing. Without gaps
+  each chart bar repeats the latest value and the open bar shows on the last chart bar. Alerts
+  move with the values. As on TradingView, such a script cannot draw labels, lines, boxes,
+  tables, polylines or linefills. The argument must be a string literal; one the runner cannot
+  read before the run fails with a message instead of running on the wrong bars.
 - `time_close` is the next bar's open, as on TradingView.
 
-Known gaps left in PineTS 0.13.1, fixed in its unreleased 0.14.0: `a == (b == c)` drops the
-parentheses (so `barstate.isfirst == (bar_index == 0)` is false), `ta.supertrend`'s direction is na
-on its warm-up bars where TradingView says 1, and `alertcondition()` messages keep their
-`{{close}}` placeholders. PineTS 0.14.0 refuses scripts without `//@version`, so upgrading to it
-needs the runner to add the version line TradingView assumes for those scripts.
+Known gaps left in PineTS 0.13.1: `a == (b == c)` drops the parentheses (so
+`barstate.isfirst == (bar_index == 0)` is false), `ta.supertrend`'s direction is na on its warm-up
+bars where TradingView says 1, and `alertcondition()` messages keep their `{{close}}` placeholders.
+
+### Why not PineTS 0.14.0
+
+PineTS 0.14.0 (13 November 2026) fixes those three and more. It is a GitHub release, not a
+pre-release, but it is not on npm, where `latest` is still 0.13.1 (checked 26 November 2026). Its
+git tag holds no `dist/` and no build script that runs on install, so a git dependency cannot
+install it. Built from the tag (commit `d65a16c`) in a container without network, with PineTS's
+committed `*.index.ts` files instead of the ones its build regenerates in directory order, the
+four bundles match the release's sha256 digests byte for byte, so a vendored tarball would be
+reproducible. The runner did not adopt it because it refuses scripts that 0.13.1 and TradingView run.
+0.14.0 charges allocations against a memory budget of 64 MB per run that an embedder cannot
+raise, and it charges a `var` array again on every bar: on 1,000 bars a top-level
+`var array<float> a = array.new_float(20000)` stops with "Script execution budget exceeded: memory
+bytes". Of 623 measured public scripts the CFB indicator (mihakralj, `momentum/cfb.pine`) fails
+that way; the others ran as on 0.13.1, one more feature probe passed and the supertrend warm-up
+was fixed. Two runner changes come with the upgrade:
+`setMaxLoops` counts the loop iterations of the whole run instead of one loop, so `MAX_LOOPS` has
+to rise, and scripts without `//@version` are refused, so the runner has to read them as v1, as
+TradingView does. Try again with the next release, or once 0.14.x reaches npm.
 
 ## Legacy scripts
 

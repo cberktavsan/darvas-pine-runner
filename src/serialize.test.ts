@@ -114,6 +114,21 @@ fill(p1, p2, close, ta.sma(close, 20), color.new(color.green, 50), color.new(col
     expect(last?.bottomValue).toBeNumber();
   });
 
+  test("keeps each plotcandle bar's own wick and border colours, and leaves an na colour out", async () => {
+    const result = await runScript(`
+//@version=6
+indicator("Candles", overlay=true)
+up = close > open
+plotcandle(open, high, low, close, "C", color.teal, wickcolor=up ? color.green : na, bordercolor=bar_index % 2 == 0 ? color.blue : color.orange)
+`);
+    const points = result.plots[0]!.points;
+    const rising = points.find((_, index) => candles(80).close[index]! > candles(80).open[index]!);
+    const falling = points.find((_, index) => candles(80).close[index]! <= candles(80).open[index]!);
+    expect(rising).toMatchObject({ wickColor: "#4CAF50" });
+    expect(falling).not.toHaveProperty("wickColor");
+    expect(points.slice(0, 2).map((point) => point.borderColor)).toEqual(["#2962FF", "#FF9800"]);
+  });
+
   test("names a declaration that uses variables and reports display settings the script set", async () => {
     const plain = await runScript('//@version=6\nindicator("Plain")\nplot(close)');
     expect(plain).not.toHaveProperty("format");
@@ -129,9 +144,10 @@ plot(close)
     expect(result).toMatchObject({ title: "Variable title", shortTitle: "VW", format: "percent", precision: 2, scale: "left" });
   });
 
-  test("refuses an indicator(timeframe=...) other than the chart's instead of running on the chart's bars", async () => {
+  test("refuses a declared timeframe the run did not use instead of drawing the wrong bars", async () => {
+    // runPine reads the argument before the run; one it cannot read reaches this check.
     await expect(runScript('//@version=6\nindicator("HTF", timeframe="240")\nplot(close)')).rejects.toThrow(
-      'indicator(timeframe="240") is not supported yet',
+      'indicator(timeframe=...) needs the timeframe written as a string, as in timeframe="240"',
     );
     const same = await runScript('//@version=6\nindicator("Same", timeframe="60")\nplot(close)');
     expect(same.title).toBe("Same");

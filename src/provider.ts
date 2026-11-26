@@ -71,7 +71,8 @@ export interface RunProvider {
   failures: string[];
 }
 
-export function createProvider(request: RunRequest, fetchCandles: FetchCandles): RunProvider {
+/** `used` counts the data requests the run made before the provider existed. */
+export function createProvider(request: RunRequest, fetchCandles: FetchCandles, used = 0): RunProvider {
   const symbol = request.symbol ?? "UNKNOWN";
   const chart = toPineTsCandles(request.candles, request.timeframe);
   const mintick = inferMintick(request.candles.close);
@@ -89,7 +90,7 @@ export function createProvider(request: RunRequest, fetchCandles: FetchCandles):
     const key = `${wanted}|${timeframe}|${limit ?? ""}|${from ?? ""}|${to ?? ""}`;
     let pending = fetched.get(key);
     if (!pending) {
-      if (fetched.size >= MAX_DATA_REQUESTS) {
+      if (used + fetched.size >= MAX_DATA_REQUESTS) {
         return Promise.resolve(failed(`request.security: more than ${MAX_DATA_REQUESTS} data requests in one run`));
       }
       const query = { symbol: wanted, timeframe, ...(limit ? { limit } : {}), ...(from ? { from } : {}), ...(to ? { to } : {}) };
