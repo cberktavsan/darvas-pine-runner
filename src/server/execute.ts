@@ -5,11 +5,12 @@ import { runPine } from "../run";
 import { seriesKey, type SeriesQuery, type ServerRunRequest, type ServerRunResponse } from "./contract";
 
 export async function executeServerRun(request: ServerRunRequest): Promise<ServerRunResponse> {
-  const carried = new Map((request.series ?? []).map((item) => [seriesKey(item), item.candles]));
+  const carried = new Map((request.series ?? []).map((item) => [seriesKey(item), item]));
   const needs: SeriesQuery[] = [];
   const fetchCandles: FetchCandles = async (query) => {
-    const candles = carried.get(seriesKey(query));
-    if (candles) return candles;
+    const item = carried.get(seriesKey(query));
+    if (item && "candles" in item) return item.candles;
+    if (item) throw new Error(item.error);
     needs.push(query);
     throw new Error(`request.security: no data (${query.symbol}, ${query.timeframe})`);
   };

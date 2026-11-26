@@ -4,6 +4,7 @@
 // itself has no network access.
 import { splitTickerModifier, type IProvider, type ISymbolInfo, type Kline } from "pinets";
 import { heikinAshi, sameTimeframe, toPineTsCandles, type PineTsCandle } from "./candles";
+import { fundamentalsSeries } from "./fundamentals";
 import type { DataRequest, RunRequest, RunnerCandles, SymbolMetadata } from "./protocol";
 
 const MAX_DATA_REQUESTS = 12;
@@ -86,7 +87,9 @@ export function createProvider(request: RunRequest, fetchCandles: FetchCandles, 
     return [];
   };
 
-  const series = (wanted: string, timeframe: string, limit?: number, from?: number, to?: number) => {
+  // `ignore` is a fundamentals series the script reads with ignore_invalid_symbol: one the
+  // embedder cannot serve is na, as on TradingView, and the run goes on without a failure.
+  const series = (wanted: string, timeframe: string, limit?: number, from?: number, to?: number, ignore = false) => {
     const key = `${wanted}|${timeframe}|${limit ?? ""}|${from ?? ""}|${to ?? ""}`;
     let pending = fetched.get(key);
     if (!pending) {
@@ -96,7 +99,7 @@ export function createProvider(request: RunRequest, fetchCandles: FetchCandles, 
       const query = { symbol: wanted, timeframe, ...(limit ? { limit } : {}), ...(from ? { from } : {}), ...(to ? { to } : {}) };
       pending = fetchCandles(query).then(
         (candles) => toPineTsCandles(candles, timeframe),
-        (error: unknown) => failed(error instanceof Error ? error.message : String(error)),
+        (error: unknown) => (ignore ? [] : failed(error instanceof Error ? error.message : String(error))),
       );
       fetched.set(key, pending);
     }
@@ -110,6 +113,8 @@ export function createProvider(request: RunRequest, fetchCandles: FetchCandles, 
     const ticker = bareSymbol(tickerId) || chartTicker;
     return ticker === chartTicker ? symbol : ticker;
   };
+  // A fundamentals symbol keeps its prefix (`NASDAQ:AAPL`); only the chart's ticker is renamed.
+  const onChart = (ticker: string): string => (bareSymbol(ticker) === chartTicker ? symbol : ticker);
 
   const provider: IProvider = {
     configure() {},
@@ -122,6 +127,10 @@ export function createProvider(request: RunRequest, fetchCandles: FetchCandles, 
     },
     // A ";heikinashi" ticker (ticker.heikinashi) is the plain series turned into Heikin Ashi bars.
     async getMarketData(tickerId, timeframe, limit, from, to) {
+      const fundamentals = fundamentalsSeries(tickerId, onChart);
+      if (fundamentals) {
+        return toKlines(await series(fundamentals.symbol, timeframe, limit, from, to, fundamentals.ignore));
+      }
       const { symbol: plain, modifier } = splitTickerModifier(tickerId);
       const wanted = resolve(plain);
       const shape = modifier === "heikinashi" ? heikinAshi : (rows: PineTsCandle[]) => rows;

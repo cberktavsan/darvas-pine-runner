@@ -147,6 +147,34 @@ request and never asked for.
 The embedder decides what it serves. Treat the request as untrusted input: it comes from a user
 script, so validate the symbol and timeframe and serve only data the user may read.
 
+A ticker with an exchange prefix reaches the embedder without it: PineTS keeps only the text
+between a `request.security` ticker's first and second `:`, so `BINANCE:BTCUSDT` is asked for as
+`BTCUSDT`, and the chart's own ticker as the run request's `symbol`.
+
+### Fundamentals
+
+`request.financial`, `request.earnings`, `request.economic`, `request.dividends` and
+`request.splits` have no data source in PineTS, which answers na. Before PineTS runs,
+`src/fundamentals.ts` rewrites each call into a daily `request.security` on a reserved symbol,
+which the embedder answers like any other series:
+
+| Call | Symbol the embedder is asked for |
+| --- | --- |
+| `request.financial(sym, id, period)` | `DARVAS_FINANCIAL\|<sym>\|<id>\|<period>` |
+| `request.earnings(sym, earnings.actual)` | `DARVAS_EARNINGS\|<sym>\|earnings_actual` |
+| `request.economic(country, field)` | `DARVAS_ECONOMIC\|<country>\|<field>` |
+| `request.dividends(sym, dividends.gross)` | `DARVAS_DIVIDENDS\|<sym>\|dividends_gross` |
+| `request.splits(sym, splits.numerator)` | `DARVAS_SPLITS\|<sym>\|splits_numerator` or `_denominator` |
+
+`<sym>` keeps its exchange prefix (`NASDAQ:AAPL`); the chart's own ticker, as `syminfo.tickerid`
+names it, becomes the run request's `symbol`. The embedder answers one bar a day with open, high,
+low and close set to the value public by that day's end and volume 1 on a day the value changed.
+With `gaps = barmerge.gaps_on` the script reads the value only on the bar where it changed. A
+series the embedder cannot serve fails the run with its message, or is na when the script passes
+`ignore_invalid_symbol = true`; `request.economic` is always na then. The `currency` argument is
+ignored. PineTS keeps its na for what the rewrite leaves alone: period `FH`, `earnings.estimate`,
+`earnings.standardized`, `dividends.net` and a field that is not a literal constant.
+
 ## What the runner adds to PineTS
 
 The runner pins PineTS 0.13.1 and works around what that release gets wrong or cannot serve:
@@ -273,7 +301,9 @@ POST /run            Authorization: Bearer <token>
 The answer is `{ "ok": true, "result": RunResult }`, `{ "ok": false, "error": RunError }`, or
 `{ "ok": false, "needs": [{ "symbol", "timeframe", "limit"?, "from"?, "to"? }] }`. `needs` lists
 the series a script read with `request.security` that the request did not carry. The runner has no
-network, so the caller fetches those candles and posts the run again with them in `series`.
+network, so the caller fetches those candles and posts the run again with them in `series`. A
+`series` entry may carry `"error": "<message>"` instead of `candles` for a series the caller
+cannot serve; the script then sees it as an embedder failure, as in a browser run.
 `GET /health` needs no token.
 
 Deno's permissions are the first wall, not the only one. Run the server on a host that holds no

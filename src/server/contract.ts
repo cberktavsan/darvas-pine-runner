@@ -27,8 +27,11 @@ export interface ServerRunRequest {
   symbol?: string;
   syminfo?: SymbolMetadata;
   inputs?: Record<string, ScalarInput>;
-  /** Series the caller already fetched, answering `needs` of an earlier attempt. */
-  series?: (SeriesQuery & { candles: RunnerCandles })[];
+  /**
+   * Series the caller already fetched, answering `needs` of an earlier attempt, or the reason it
+   * could not, which the script sees as a failed series.
+   */
+  series?: (SeriesQuery & ({ candles: RunnerCandles } | { error: string }))[];
 }
 
 /**
@@ -60,7 +63,8 @@ export function isServerRunRequest(value: unknown): value is ServerRunRequest {
             typeof item === "object" &&
             typeof (item as SeriesQuery).symbol === "string" &&
             typeof (item as SeriesQuery).timeframe === "string" &&
-            isCandles((item as { candles?: unknown }).candles),
+            (isCandles((item as { candles?: unknown }).candles) ||
+              typeof (item as { error?: unknown }).error === "string"),
         )))
   );
 }

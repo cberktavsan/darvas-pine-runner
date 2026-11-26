@@ -87,7 +87,7 @@ const DEFAULT_TRANSP: Record<string, number> = { bgcolor: 90, fill: 90 };
 const LABEL_STYLES = /\blabel\.style_label(up|down|left|right|center)\b/g;
 const LABEL_CORNERS = /\blabel\.style_label(upper|lower)(left|right)\b/g;
 
-interface Masked {
+export interface Masked {
   text: string;
   parts: string[];
 }
@@ -129,7 +129,7 @@ export function unmask(masked: Masked): string {
   );
 }
 
-function matchingParen(text: string, open: number): number {
+export function matchingParen(text: string, open: number): number {
   let depth = 0;
   for (let i = open; i < text.length; i += 1) {
     const char = text[i];
@@ -142,7 +142,7 @@ function matchingParen(text: string, open: number): number {
   return -1;
 }
 
-function splitArgs(text: string): string[] {
+export function splitArgs(text: string): string[] {
   const args: string[] = [];
   let depth = 0;
   let start = 0;
@@ -161,14 +161,14 @@ function splitArgs(text: string): string[] {
 
 const NAMED_ARG = /^(\s*)([A-Za-z_]\w*)(\s*=(?!=)\s*)([\s\S]*)$/;
 
-interface Arg {
+export interface Arg {
   name: string | null;
   value: string;
   /** Leading whitespace plus `name =`, kept so line breaks inside calls survive. */
   prefix: string;
 }
 
-function parseArg(raw: string): Arg {
+export function parseArg(raw: string): Arg {
   const named = NAMED_ARG.exec(raw);
   if (named) return { name: named[2]!, value: named[4]!, prefix: `${named[1]}${named[2]}${named[3]}` };
   const lead = /^\s*/.exec(raw)![0];

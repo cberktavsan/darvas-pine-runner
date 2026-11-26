@@ -8,6 +8,7 @@ import type { RunReply, RunRequest } from "./protocol";
 import { createProvider, type FetchCandles } from "./provider";
 import { applyInputs, serializeContext, toRunError } from "./serialize";
 import { declaredTimeframe, onChartBars, type ScriptTimeframe } from "./timeframe";
+import { rewriteFundamentals } from "./fundamentals";
 import { explicitTrueRange } from "./true-range";
 import { refuseUnsupported } from "./unsupported";
 
@@ -39,7 +40,7 @@ export async function runPine(request: RunRequest, fetchCandles: FetchCandles): 
   let failures: string[] = [];
   try {
     refuseUnsupported(upgrade.source);
-    const indicator = new Indicator(explicitTrueRange(absoluteLoopSteps(upgrade.source)));
+    const indicator = new Indicator(explicitTrueRange(absoluteLoopSteps(rewriteFundamentals(upgrade.source))));
     const inputWarnings = applyInputs(indicator, request.inputs);
     const frame = declaredTimeframe(indicator, request.timeframe);
     const bars = await scriptBars(request, frame, fetchCandles);
