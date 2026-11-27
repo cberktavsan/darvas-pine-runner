@@ -146,14 +146,6 @@ describe("fundamentals in a run", () => {
     const failed = await plotted(request('plot(request.financial(syminfo.tickerid, "TOTAL_REVENUE", "FQ"))'), missing);
     expect(failed.reply.error?.message).toBe("request.financial: BTC-USDT is not a US company on Darvas");
   });
-
-  test("hands request.security a TradingView ticker without its exchange prefix", async () => {
-    // PineTS keeps the text after the prefix; the embedder resolves BTCUSDT on the chart's venue.
-    const { asked } = await plotted(request('plot(request.security("BINANCE:BTCUSDT", "D", close))'), () =>
-      steps(6, { 0: 1 }),
-    );
-    expect(asked).toEqual([{ symbol: "BTCUSDT", timeframe: "D" }]);
-  });
 });
 
 describe("fundamentals on the server", () => {

@@ -4,6 +4,7 @@
 // itself has no network access.
 import { splitTickerModifier, type IProvider, type ISymbolInfo, type Kline } from "pinets";
 import { heikinAshi, sameTimeframe, toPineTsCandles, type PineTsCandle } from "./candles";
+import { KEPT_COLON } from "./exchange-prefix";
 import { fundamentalsSeries } from "./fundamentals";
 import type { DataRequest, RunRequest, RunnerCandles, SymbolMetadata } from "./protocol";
 
@@ -106,22 +107,26 @@ export function createProvider(request: RunRequest, fetchCandles: FetchCandles, 
     return pending;
   };
 
-  // The chart's ticker under any prefix is the chart's symbol, named the way the embedder named
-  // it: the tickerid "BINANCE:BTCUSDT" of a "spot:BTCUSDT" chart reads "spot:BTCUSDT" again.
+  // The chart's ticker, bare or under the chart's own prefix, is the chart's symbol, named the way
+  // the embedder named it: the tickerid "BINANCE:BTCUSDT" of a "spot:BTCUSDT" chart reads
+  // "spot:BTCUSDT" again. Any other ticker keeps its prefix (`OKX:BTCUSDT` on that chart,
+  // `NASDAQ:AAPL`), which names the exchange the embedder reads it from.
   const chartTicker = bareSymbol(symbol);
-  const resolve = (tickerId: string): string => {
-    const ticker = bareSymbol(tickerId) || chartTicker;
-    return ticker === chartTicker ? symbol : ticker;
+  const chartPrefix = text(request.syminfo?.prefix).toUpperCase();
+  const onChart = (ticker: string): string => {
+    const prefix = prefixOf(ticker).toUpperCase();
+    const own = bareSymbol(ticker) === chartTicker && (prefix === "" || prefix === chartPrefix);
+    return own ? symbol : ticker;
   };
-  // A fundamentals symbol keeps its prefix (`NASDAQ:AAPL`); only the chart's ticker is renamed.
-  const onChart = (ticker: string): string => (bareSymbol(ticker) === chartTicker ? symbol : ticker);
+  const resolve = (ticker: string): string => (ticker === "" ? symbol : onChart(ticker));
+  // PineTS hands over a ticker without its prefix, or with the colons `keepExchangePrefixes` kept.
+  const splitTicker = (tickerId: string) => splitTickerModifier(tickerId.replaceAll(KEPT_COLON, ":"));
 
   const provider: IProvider = {
     configure() {},
     async getSymbolInfo(tickerId) {
-      const { symbol: plain } = splitTickerModifier(tickerId);
-      const wanted = resolve(plain);
-      if (wanted !== symbol) return symbolInfo(wanted, prefixOf(plain), {}, mintick);
+      const wanted = resolve(splitTicker(tickerId).symbol);
+      if (wanted !== symbol) return symbolInfo(bareSymbol(wanted), prefixOf(wanted), {}, mintick);
       const meta = request.syminfo ?? {};
       return symbolInfo(chartTicker, text(meta.prefix), meta, mintick);
     },
@@ -131,7 +136,7 @@ export function createProvider(request: RunRequest, fetchCandles: FetchCandles, 
       if (fundamentals) {
         return toKlines(await series(fundamentals.symbol, timeframe, limit, from, to, fundamentals.ignore));
       }
-      const { symbol: plain, modifier } = splitTickerModifier(tickerId);
+      const { symbol: plain, modifier } = splitTicker(tickerId);
       const wanted = resolve(plain);
       const shape = modifier === "heikinashi" ? heikinAshi : (rows: PineTsCandle[]) => rows;
       if (wanted === symbol && sameTimeframe(timeframe, request.timeframe)) {

@@ -147,9 +147,12 @@ request and never asked for.
 The embedder decides what it serves. Treat the request as untrusted input: it comes from a user
 script, so validate the symbol and timeframe and serve only data the user may read.
 
-A ticker with an exchange prefix reaches the embedder without it: PineTS keeps only the text
-between a `request.security` ticker's first and second `:`, so `BINANCE:BTCUSDT` is asked for as
-`BTCUSDT`, and the chart's own ticker as the run request's `symbol`.
+A ticker reaches the embedder with the exchange prefix the script wrote, so `BINANCE:BTCUSDT` is
+asked for as `BINANCE:BTCUSDT` and the embedder can read that exchange or refuse the prefix. PineTS
+keeps only the text between a ticker's first and second `:`, so `src/exchange-prefix.ts` wraps the
+symbol of each `request.security` and `request.security_lower_tf` call before PineTS runs, and the
+provider puts the colons back. The chart's own ticker, bare or under `syminfo.prefix`, is asked for
+as the run request's `symbol`.
 
 ### Fundamentals
 
