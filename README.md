@@ -286,14 +286,24 @@ public.
 - `main.js`, an HTTP server for [Deno](https://deno.com). `scripts/serve.sh` starts it with only
   the permissions it needs: listening on its address, reading its `PINE_RUNNER_*` settings and
   starting Deno again.
-- `child.js`, which runs one script. The server starts it for every request with an empty
+- `child.js`, which runs one script. Each run gets a process of its own, with an empty
   environment and no permission except reading one PineTS switch by name. It has no network, no
   file system and no subprocesses, reads the request from stdin and writes the answer to stdout,
   which carries nothing else: a script's console output goes into `logs`, and anything printed
-  outside a run goes to stderr, which the server drops. The server kills it after 10 seconds.
+  outside a run goes to stderr, which the server drops. The server kills it once the answer is
+  in, or after 10 seconds.
+
+Starting Deno and loading `child.js` takes about 185 ms, longer than many runs. The server
+therefore boots children before requests arrive and keeps them waiting on stdin
+(`src/server/pool.ts`). A child writes an empty line once it has loaded and its answer as one
+line of JSON after that. A request takes a waiting child, hands it the job and kills it when
+the answer line ends, so no process ever runs a second script. The server keeps as many children
+waiting as it has run slots, boots their replacements only while no script runs (a boot beside a
+running script slows the script), and starts a child on the spot when none waits.
 
 Settings: `PINE_RUNNER_TOKEN` (required, 32 characters or more), `PINE_RUNNER_HOST` (default
-`127.0.0.1`), `PINE_RUNNER_PORT` (default `8787`), `PINE_RUNNER_CONCURRENCY` (default `2`).
+`127.0.0.1`), `PINE_RUNNER_PORT` (default `8787`), `PINE_RUNNER_CONCURRENCY` (default `2`), which
+sets both the run slots and the waiting children.
 
 ```
 POST /run            Authorization: Bearer <token>
@@ -307,7 +317,16 @@ the series a script read with `request.security` that the request did not carry.
 network, so the caller fetches those candles and posts the run again with them in `series`. A
 `series` entry may carry `"error": "<message>"` instead of `candles` for a series the caller
 cannot serve; the script then sees it as an embedder failure, as in a browser run.
-`GET /health` needs no token.
+
+Every answer also carries `timingsMs`, the server's own stages in milliseconds (`ServerRunTimings`
+in `src/server/contract.ts`): `queueMs` waiting for a run slot, `sandboxMs` getting a booted
+child (near zero when one was waiting), `runMs` from handing over the request until the answer
+arrived, and `serializeMs` reading the child's answer and writing the HTTP answer. A caller that
+times the whole request can subtract their sum to see its network share. When no child can boot,
+`POST /run` answers 503 with `{ "error": "NO_SANDBOX" }`.
+
+`GET /health` needs no token and answers `{ "ok": true, "running", "waiting", "idle" }`: runs in
+progress, requests waiting for a slot, and booted children waiting for a job.
 
 Deno's permissions are the first wall, not the only one. Run the server on a host that holds no
 secrets, as an unprivileged user, with the listener on loopback, outbound traffic blocked and
