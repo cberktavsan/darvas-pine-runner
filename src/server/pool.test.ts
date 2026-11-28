@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The pool with real child processes: Bun runs pool-fixture.ts in place of the Deno child.
 import { afterEach, describe, expect, test } from "bun:test";
-import { SandboxPool, type PoolOptions, type SandboxProcess } from "./pool";
+import { SandboxPool, WARM_UP_ARG, type PoolOptions, type RunReport, type SandboxProcess } from "./pool";
 
 const FIXTURE = new URL("./pool-fixture.ts", import.meta.url).pathname;
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 
-function spawnBun(args: string[]): () => SandboxProcess {
-  return () => {
-    const child = Bun.spawn([process.execPath, ...args], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+function spawnBun(args: string[]): (warm: boolean) => SandboxProcess {
+  return (warm) => {
+    const command = [process.execPath, ...args, ...(warm ? [WARM_UP_ARG] : [])];
+    const child = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
     return {
       stdout: child.stdout,
       exited: child.exited,
@@ -38,6 +39,17 @@ function startPool(options: Partial<PoolOptions> = {}): SandboxPool {
   return pool;
 }
 
+interface FixtureAnswer {
+  pid: number;
+  job: string;
+  warm: boolean;
+}
+
+function answerOf({ outcome }: RunReport): FixtureAnswer {
+  if (!outcome.ok) throw new Error(`expected an answer, got ${outcome.reason}`);
+  return JSON.parse(new TextDecoder().decode(outcome.output)) as FixtureAnswer;
+}
+
 async function eventually(condition: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 200 && !condition(); attempt += 1) await Bun.sleep(25);
   expect(condition()).toBe(true);
@@ -59,9 +71,7 @@ describe("SandboxPool", () => {
     await eventually(() => pool.idle === 2);
     const pids: number[] = [];
     for (const job of ["a", "b", "c", "d"]) {
-      const { outcome } = await pool.run(encode(job), 5_000);
-      if (!outcome.ok) throw new Error(`expected an answer, got ${outcome.reason}`);
-      const answer = JSON.parse(new TextDecoder().decode(outcome.output)) as { pid: number; job: string };
+      const answer = answerOf(await pool.run(encode(job), 5_000));
       expect(answer.job).toBe(job);
       pids.push(answer.pid);
     }
@@ -69,6 +79,14 @@ describe("SandboxPool", () => {
     await eventually(() => !pids.some(alive));
     // Replacements boot behind the runs, so the next jobs find children waiting again.
     await eventually(() => pool.idle === 2);
+  });
+
+  test("warms up the children that wait, not one booted for a job already waiting", async () => {
+    const pool = startPool({ size: 1 });
+    await eventually(() => pool.idle === 1);
+    // The first job takes the waiting child; none waits for the second, so it boots one.
+    const [first, second] = await Promise.all([pool.run(encode("a"), 5_000), pool.run(encode("b"), 5_000)]);
+    expect([answerOf(first).warm, answerOf(second).warm]).toEqual([true, false]);
   });
 
   test("kills a child that runs past its time budget", async () => {
@@ -86,9 +104,9 @@ describe("SandboxPool", () => {
     let spawns = 0;
     const spawn = spawnBun(["-e", "process.exit(0)"]);
     const pool = startPool({
-      spawn: () => {
+      spawn: (warm) => {
         spawns += 1;
-        return spawn();
+        return spawn(warm);
       },
     });
     expect((await pool.run(encode("a"), 5_000)).outcome).toEqual({ ok: false, reason: "unavailable" });

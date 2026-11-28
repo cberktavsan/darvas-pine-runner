@@ -4,7 +4,7 @@
 // Children boot ahead of the requests (pool.ts) and each one serves a single run.
 // Start it with scripts/serve.sh, which grants only what this process needs.
 import type { ServerRunResponse, ServerRunTimings } from "./contract";
-import { SandboxPool, type RunOutcome, type SandboxProcess } from "./pool";
+import { SandboxPool, WARM_UP_ARG, type RunOutcome, type SandboxProcess } from "./pool";
 
 const PORT = Number(Deno.env.get("PINE_RUNNER_PORT") ?? 8787);
 const HOST = Deno.env.get("PINE_RUNNER_HOST") ?? "127.0.0.1";
@@ -26,7 +26,7 @@ if (TOKEN.length < 32 || !CHILD) {
   Deno.exit(1);
 }
 
-function spawnChild(): SandboxProcess {
+function spawnChild(warm: boolean): SandboxProcess {
   const child = new Deno.Command(Deno.execPath(), {
     args: [
       "run",
@@ -39,6 +39,7 @@ function spawnChild(): SandboxProcess {
       `--allow-env=${PINETS_SWITCH}`,
       `--v8-flags=--max-old-space-size=${CHILD_HEAP_MB}`,
       CHILD,
+      ...(warm ? [WARM_UP_ARG] : []),
     ],
     clearEnv: true,
     stdin: "piped",

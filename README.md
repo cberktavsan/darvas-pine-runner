@@ -301,6 +301,14 @@ the answer line ends, so no process ever runs a second script. The server keeps 
 waiting as it has run slots, boots their replacements only while no script runs (a boot beside a
 running script slows the script), and starts a child on the spot when none waits.
 
+A child that boots to wait runs a fixed warm-up job (`src/server/warm-up.ts`) before its empty
+line and throws the answer away, so V8 has compiled PineTS before the request's script arrives.
+That cuts the run by about a third and adds about 55 ms to a boot that no request waits for. A
+child started on the spot skips it, because there it would cost more than it saves. The job is a
+constant script on generated bars. It carries no request data and draws nothing, because PineTS
+numbers labels, lines, boxes, tables, polylines and linefills with counters that outlive a run.
+`src/server/warm-up.test.ts` checks that a warmed child answers a job exactly as a cold one.
+
 Settings: `PINE_RUNNER_TOKEN` (required, 32 characters or more), `PINE_RUNNER_HOST` (default
 `127.0.0.1`), `PINE_RUNNER_PORT` (default `8787`), `PINE_RUNNER_CONCURRENCY` (default `2`), which
 sets both the run slots and the waiting children.

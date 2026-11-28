@@ -4,6 +4,7 @@ declare namespace Deno {
   const stdin: { read(buffer: Uint8Array): Promise<number | null> };
   const stdout: { write(data: Uint8Array): Promise<number> };
   const env: { get(name: string): string | undefined };
+  const args: string[];
   function execPath(): string;
   function exit(code: number): never;
   function addSignalListener(signal: "SIGINT" | "SIGTERM", handler: () => void): void;

@@ -2,7 +2,13 @@
 // Runs one server request with the series it carries and reports the ones it lacks.
 import type { FetchCandles } from "../provider";
 import { runPine } from "../run";
-import { seriesKey, type SeriesQuery, type ServerRunRequest, type ServerRunResponse } from "./contract";
+import {
+  isServerRunRequest,
+  seriesKey,
+  type SeriesQuery,
+  type ServerRunRequest,
+  type ServerRunResponse,
+} from "./contract";
 
 export async function executeServerRun(request: ServerRunRequest): Promise<ServerRunResponse> {
   const carried = new Map((request.series ?? []).map((item) => [seriesKey(item), item]));
@@ -32,4 +38,18 @@ export async function executeServerRun(request: ServerRunRequest): Promise<Serve
   if (needs.length > 0) return { ok: false, needs };
   if (reply.ok && reply.result) return { ok: true, result: reply.result };
   return { ok: false, error: reply.error ?? { message: "The script did not run" } };
+}
+
+/** A child's work without its pipes: the request's JSON text in, the answer's JSON text out. Never rejects. */
+export async function answerServerRun(text: string): Promise<string> {
+  let response: ServerRunResponse;
+  try {
+    const request: unknown = JSON.parse(text);
+    response = isServerRunRequest(request)
+      ? await executeServerRun(request)
+      : { ok: false, error: { message: "Invalid run request" } };
+  } catch (error) {
+    response = { ok: false, error: { message: error instanceof Error ? error.message : String(error) } };
+  }
+  return JSON.stringify(response);
 }

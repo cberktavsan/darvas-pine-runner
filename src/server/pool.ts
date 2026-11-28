@@ -22,6 +22,13 @@ export interface SandboxProcess {
  */
 export const LINE_END = 0x0a;
 
+/**
+ * Asks a child to run its warm-up job (warm-up.ts) before its ready line. Children that will wait
+ * in the pool get it; a child booted for a job already waiting does not, because there the
+ * warm-up takes longer than it saves.
+ */
+export const WARM_UP_ARG = "--warm-up";
+
 export type RunOutcome =
   | { ok: true; output: Uint8Array }
   /** `unavailable`: no child could boot, so the job never ran. */
@@ -36,7 +43,8 @@ export interface RunReport {
 }
 
 export interface PoolOptions {
-  spawn: () => SandboxProcess;
+  /** `warm`: the child will wait in the pool, so it should run its warm-up (WARM_UP_ARG). */
+  spawn: (warm: boolean) => SandboxProcess;
   /** How many booted children wait for jobs. */
   size: number;
   /** A child that has not written its ready line by then is killed. */
@@ -164,7 +172,7 @@ export class SandboxPool {
     const waiting = this.#take();
     if (waiting && (await waiting.ready)) return waiting;
     if (this.#closed) return null;
-    const fresh = this.#start();
+    const fresh = this.#start(false);
     return fresh && (await fresh.ready) ? fresh : null;
   }
 
@@ -196,10 +204,10 @@ export class SandboxPool {
     }
   }
 
-  #start(): Sandbox | null {
+  #start(warm: boolean): Sandbox | null {
     let process: SandboxProcess;
     try {
-      process = this.#options.spawn();
+      process = this.#options.spawn(warm);
     } catch {
       // The runtime could not start a process at all; callers treat it as a failed boot.
       return null;
@@ -223,7 +231,7 @@ export class SandboxPool {
     if (this.#closed || this.#booting || this.#retry !== undefined || this.#running > 0) return;
     this.#waiting = this.#waiting.filter((sandbox) => sandbox.state !== "dead");
     if (this.#waiting.length >= this.#options.size) return;
-    const sandbox = this.#start();
+    const sandbox = this.#start(true);
     if (!sandbox) {
       this.#backOff();
       return;
