@@ -75,13 +75,37 @@ Sent once after the page loads. Carries `protocol` (currently `2`) and the `pine
 | `id` | string | Echoed in the reply. |
 | `source` | string | Pine Script v1 to v6, or PineTS JavaScript syntax. Scripts older than v5 are rewritten to v5 first (see below). |
 | `candles` | columnar OHLCV | `time` is the bar open time in milliseconds since epoch. All columns share one length. |
+| `candlesBuffer`, `candleCount` | ArrayBuffer and number, optional | The same bars packed as Float64 rows of `time, open, high, low, close, volume`, and how many there are. See below. |
 | `timeframe` | string | TradingView format: `1`, `5`, `15`, `60`, `240`, `D`, `W`, `M`. |
 | `symbol` | string, optional | Exposed to the script as `syminfo.ticker`. |
 | `syminfo` | object, optional | `prefix`, `description`, `type`, `basecurrency`, `currency`, `timezone`, `session` of the chart's instrument. `syminfo.tickerid` is `prefix:symbol`. A field left out reads as na (`""`); timezone and session default to `Etc/UTC` and `24x7`. Fundamentals are always na. |
 | `inputs` | object, optional | Input overrides keyed by the Pine variable name. |
 | `timeoutMs` | number, optional | Default 10000, maximum 60000. |
 
-Runs execute one at a time in arrival order.
+Two runs execute at once, each in a Web Worker of its own. Further runs wait in arrival order.
+
+A run that carries `candlesBuffer` and `candleCount` reads its bars from the buffer, and `candles`
+may then be empty or left out. Name the buffer in the transfer list and it moves to the runner
+without a copy:
+
+```js
+const { buffer, count } = packCandlesFloat64(candles); // src/protocol.ts
+frame.contentWindow.postMessage(
+  { type: "pine-runner:run", id: "run-2", source, timeframe: "60", candlesBuffer: buffer, candleCount: count },
+  "https://pine.example.com",
+  [buffer],
+);
+```
+
+The runner ignores a run whose buffer holds fewer than `candleCount` bars.
+
+### `pine-runner:cancel` (host to runner)
+
+`{ type: "pine-runner:cancel", id }` gives up a run. A run that still waits never starts. A run
+in progress stops at once: the runner terminates its worker and boots a new one. Either way the
+runner answers the run with `{ id, ok: false, error: { message: "cancelled" } }`, and no later
+result arrives for that id. A cancel for a run that has already answered, or that another window
+sent, does nothing.
 
 ### `pine-runner:result` (runner to host)
 
@@ -272,7 +296,9 @@ ssh deploy@pine.example.com \
 
 `deploy/nginx.conf` is a vhost for that layout. It repeats the policy as a header and adds HSTS,
 `nosniff` and `no-referrer`. Files under `assets/` have hashed names and are cached for a year;
-browsers revalidate `index.html` on every load, so they pick up a release at once. Port 80 serves
+browsers revalidate `index.html` on every load, so they pick up a release at once. It compresses
+with Brotli and gzip. Brotli needs the ngx_brotli module, and nginx does not start on those lines
+without it, so install the module or delete them. Port 80 serves
 the webroot for `certbot certonly --webroot` and redirects everything else to HTTPS, and certbot's
 renewal timer keeps using that webroot.
 
@@ -297,9 +323,12 @@ Starting Deno and loading `child.js` takes about 185 ms, longer than many runs. 
 therefore boots children before requests arrive and keeps them waiting on stdin
 (`src/server/pool.ts`). A child writes an empty line once it has loaded and its answer as one
 line of JSON after that. A request takes a waiting child, hands it the job and kills it when
-the answer line ends, so no process ever runs a second script. The server keeps as many children
-waiting as it has run slots, boots their replacements only while no script runs (a boot beside a
-running script slows the script), and starts a child on the spot when none waits.
+the answer line ends, so no process ever runs a second script. The server keeps
+`PINE_RUNNER_WARM_SIZE` children waiting, boots their replacements only while no script runs (a
+boot beside a running script slows the script), as many at once as it has run slots, and starts a
+child on the spot when none waits. A burst no larger than the pool never waits for a boot, and
+each waiting child costs memory: about 60 MB resident under Deno 2.9, half of it shared with the
+other children.
 
 A child that boots to wait runs a fixed warm-up job (`src/server/warm-up.ts`) before its empty
 line and throws the answer away, so V8 has compiled PineTS before the request's script arrives.
@@ -310,11 +339,13 @@ numbers labels, lines, boxes, tables, polylines and linefills with counters that
 `src/server/warm-up.test.ts` checks that a warmed child answers a job exactly as a cold one.
 
 Settings: `PINE_RUNNER_TOKEN` (required, 32 characters or more), `PINE_RUNNER_HOST` (default
-`127.0.0.1`), `PINE_RUNNER_PORT` (default `8787`), `PINE_RUNNER_CONCURRENCY` (default `2`), which
-sets both the run slots and the waiting children.
+`127.0.0.1`), `PINE_RUNNER_PORT` (default `8787`), `PINE_RUNNER_CONCURRENCY` (default `2`), the
+run slots, and `PINE_RUNNER_WARM_SIZE` (default four per run slot), the waiting children. Deno
+must be allowed to read each one: `scripts/serve.sh` and `deploy/pine-runner.service` list them in
+`--allow-env`. A server that may not read `PINE_RUNNER_WARM_SIZE` uses the default.
 
 ```
-POST /run            Authorization: Bearer <token>
+POST /run            Authorization: Bearer <token>      X-Pine-Priority: interactive | background
 { "source": "...", "candles": { "time": [...], ... }, "timeframe": "60", "symbol": "BTCUSDT",
   "syminfo": { "prefix": "BINANCE", "type": "crypto" }, "inputs": { "len": 21 }, "series": [] }
 ```
@@ -333,8 +364,22 @@ arrived, and `serializeMs` reading the child's answer and writing the HTTP answe
 times the whole request can subtract their sum to see its network share. When no child can boot,
 `POST /run` answers 503 with `{ "error": "NO_SANDBOX" }`.
 
-`GET /health` needs no token and answers `{ "ok": true, "running", "waiting", "idle" }`: runs in
-progress, requests waiting for a slot, and booted children waiting for a job.
+At most 32 requests wait for a run slot. `X-Pine-Priority: interactive` marks a run a person is
+waiting on; without the header, or with any other value, a run is background. A free slot goes to
+the oldest interactive request, and to a background one only when no interactive request waits.
+With 32 waiting, a background request is answered 503 with `{ "error": "BUSY" }`. An interactive
+one takes the place of the newest waiting background request, which gets the 503, and is refused
+itself only when all 32 are interactive.
+
+`GET /health` needs no token and answers `{ "ok": true, "running", "waiting", "idle",
+"waitingInteractive", "waitingBackground" }`: runs in progress, requests waiting for a slot,
+booted children waiting for a job, and the waiting requests by lane.
+
+`bun run load-test` starts the built server under Deno, posts 50 runs at once, 10 of them
+interactive, and prints the percentiles of `timingsMs` by lane. It fails when an interactive run
+is refused, when the interactive `queueMs` p99 is over 200 ms, or when the `sandboxMs` p50 of all
+runs is over 5 ms. The `sandboxMs` bound needs a pool that covers half the burst, for example
+`PINE_RUNNER_WARM_SIZE=32`. `scripts/load-test.ts` lists its arguments.
 
 Deno's permissions are the first wall, not the only one. Run the server on a host that holds no
 secrets, as an unprivileged user, with the listener on loopback, outbound traffic blocked and
