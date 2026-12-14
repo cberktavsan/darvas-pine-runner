@@ -3,6 +3,7 @@
 import {
   isDataResponse,
   isRunRequest,
+  withColumnCandles,
   type DataRequest,
   type DataResponse,
   type RunnerCandles,
@@ -34,6 +35,7 @@ self.onmessage = (event: MessageEvent<unknown>) => {
     return;
   }
   if (isRunRequest(event.data)) {
-    void runPine(event.data, hostFetcher(event.data.id)).then((reply) => self.postMessage(reply));
+    const request = withColumnCandles(event.data);
+    void runPine(request, hostFetcher(request.id)).then((reply) => self.postMessage(reply));
   }
 };
