@@ -31,6 +31,7 @@ function startPool(options: Partial<PoolOptions> = {}): SandboxPool {
   const pool = new SandboxPool({
     spawn: spawnBun([FIXTURE]),
     size: 2,
+    boots: 1,
     bootTimeoutMs: 5_000,
     maxOutputBytes: 1024 * 1024,
     ...options,
@@ -79,6 +80,23 @@ describe("SandboxPool", () => {
     await eventually(() => !pids.some(alive));
     // Replacements boot behind the runs, so the next jobs find children waiting again.
     await eventually(() => pool.idle === 2);
+  });
+
+  test("boots as many children at once as it is told, until the pool is full", async () => {
+    let spawns = 0;
+    const spawn = spawnBun([FIXTURE]);
+    const pool = startPool({
+      size: 5,
+      boots: 2,
+      spawn: (warm) => {
+        spawns += 1;
+        return spawn(warm);
+      },
+    });
+    // The first two boot before either is ready; the other three wait for a free boot.
+    expect(spawns).toBe(2);
+    await eventually(() => pool.idle === 5);
+    expect(spawns).toBe(5);
   });
 
   test("warms up the children that wait, not one booted for a job already waiting", async () => {

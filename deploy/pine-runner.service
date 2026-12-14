@@ -10,7 +10,7 @@ User=pinerunner
 Group=pinerunner
 # PINE_RUNNER_TOKEN (32+ characters), PINE_RUNNER_HOST, PINE_RUNNER_PORT, PINE_RUNNER_CHILD
 EnvironmentFile=/etc/pine-runner/env
-ExecStart=/usr/local/bin/deno run --no-prompt --no-config --no-remote --no-npm --allow-net=127.0.0.1:8787 --allow-env=PINE_RUNNER_PORT,PINE_RUNNER_HOST,PINE_RUNNER_TOKEN,PINE_RUNNER_CHILD,PINE_RUNNER_CONCURRENCY --allow-run=/usr/local/bin/deno /opt/pine-runner/main.js
+ExecStart=/usr/local/bin/deno run --no-prompt --no-config --no-remote --no-npm --allow-net=127.0.0.1:8787 --allow-env=PINE_RUNNER_PORT,PINE_RUNNER_HOST,PINE_RUNNER_TOKEN,PINE_RUNNER_CHILD,PINE_RUNNER_CONCURRENCY,PINE_RUNNER_WARM_SIZE --allow-run=/usr/local/bin/deno /opt/pine-runner/main.js
 Restart=always
 RestartSec=2
 
