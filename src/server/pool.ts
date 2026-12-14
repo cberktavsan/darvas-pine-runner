@@ -47,6 +47,8 @@ export interface PoolOptions {
   spawn: (warm: boolean) => SandboxProcess;
   /** How many booted children wait for jobs. */
   size: number;
+  /** How many children boot at once to get there. */
+  boots: number;
   /** A child that has not written its ready line by then is killed. */
   bootTimeoutMs: number;
   /** A child that writes a longer answer is killed and counts as crashed. */
@@ -128,7 +130,7 @@ export class SandboxPool {
   #waiting: Sandbox[] = [];
   readonly #live = new Set<SandboxProcess>();
   #running = 0;
-  #booting = false;
+  #booting = 0;
   #failures = 0;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
@@ -223,33 +225,36 @@ export class SandboxPool {
   }
 
   /**
-   * Boots children one at a time until `size` wait, backing off while boots fail. It boots only
-   * while no job runs: a boot beside a running script slowed the script by a third under a 180%
-   * CPU quota, and with every slot busy it took the CPU the queued jobs were waiting for.
+   * Boots children, `boots` at a time, until `size` wait, backing off while boots fail. It boots
+   * only while no job runs: a boot beside a running script slowed the script by a third under a
+   * 180% CPU quota, and with every slot busy it took the CPU the queued jobs were waiting for.
    */
   #fill(): void {
-    if (this.#closed || this.#booting || this.#retry !== undefined || this.#running > 0) return;
+    if (this.#closed || this.#retry !== undefined || this.#running > 0) return;
     this.#waiting = this.#waiting.filter((sandbox) => sandbox.state !== "dead");
-    if (this.#waiting.length >= this.#options.size) return;
-    const sandbox = this.#start(true);
-    if (!sandbox) {
-      this.#backOff();
-      return;
-    }
-    this.#booting = true;
-    this.#waiting.push(sandbox);
-    void sandbox.ready.then((ok) => {
-      this.#booting = false;
-      if (ok) {
-        this.#failures = 0;
-        this.#fill();
-      } else {
+    while (this.#waiting.length < this.#options.size && this.#booting < this.#options.boots) {
+      const sandbox = this.#start(true);
+      if (!sandbox) {
         this.#backOff();
+        return;
       }
-    });
+      this.#booting += 1;
+      this.#waiting.push(sandbox);
+      void sandbox.ready.then((ok) => {
+        this.#booting -= 1;
+        if (ok) {
+          this.#failures = 0;
+          this.#fill();
+        } else {
+          this.#backOff();
+        }
+      });
+    }
   }
 
+  /** Children that boot side by side fail side by side; the first failure of a round sets its delay. */
   #backOff(): void {
+    if (this.#retry !== undefined) return;
     this.#failures += 1;
     const delay = Math.min(RETRY_FIRST_MS * 2 ** (this.#failures - 1), RETRY_MAX_MS);
     this.#retry = setTimeout(() => {

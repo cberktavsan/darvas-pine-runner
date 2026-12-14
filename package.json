@@ -11,7 +11,8 @@
     "preview": "vite preview --port 5174 --strictPort",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "build:server": "bun build src/server/child.ts src/server/main.ts --outdir dist-server --target browser --format esm"
+    "build:server": "bun build src/server/child.ts src/server/main.ts --outdir dist-server --target browser --format esm",
+    "load-test": "bun scripts/load-test.ts"
   },
   "dependencies": {
     "pinets": "0.13.1"
