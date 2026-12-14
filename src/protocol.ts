@@ -31,11 +31,30 @@ export interface SymbolMetadata {
   session?: string;
 }
 
+/** Numbers per bar in a packed candle buffer: time, open, high, low, close, volume. */
+export const PINE_CANDLE_STRIDE = 6;
+const ROW_BYTES = PINE_CANDLE_STRIDE * Float64Array.BYTES_PER_ELEMENT;
+
+/** Candles as Float64 rows in one buffer, which postMessage can transfer instead of copying. */
+export interface PackedCandles {
+  readonly buffer: ArrayBuffer;
+  /** Bars in the buffer. */
+  readonly count: number;
+}
+
 export interface RunRequest {
   type: "pine-runner:run";
   id: string;
   source: string;
   candles: RunnerCandles;
+  /**
+   * The chart's bars packed with `packCandlesFloat64`. When a run carries them, with
+   * `candleCount`, it reads these bars and `candles` may be empty or left out. An embedder that
+   * names the buffer in postMessage's transfer list hands it over without a copy.
+   */
+  candlesBuffer?: ArrayBuffer;
+  /** Bars in `candlesBuffer`. */
+  candleCount?: number;
   /** TradingView timeframe string: "1", "5", "60", "240", "D", "W", "M". */
   timeframe: string;
   symbol?: string;
@@ -212,19 +231,48 @@ export interface DataResponse {
   error?: string;
 }
 
-export type HostToRunner = RunRequest | DataResponse;
+/**
+ * Gives up a run. One still waiting never starts; one that is running stops at once. Either way
+ * the runner answers it with the error "cancelled". A run that has already answered, or an id the
+ * sender never ran, gets no answer. Only the window that sent a run can cancel it.
+ */
+export interface CancelRequest {
+  type: "pine-runner:cancel";
+  id: string;
+}
+
+/** A run whose bars arrive packed. */
+export interface PackedRunRequest extends Omit<RunRequest, "candles" | "candlesBuffer" | "candleCount"> {
+  candles?: RunnerCandles;
+  candlesBuffer: ArrayBuffer;
+  candleCount: number;
+}
+
+/** A run as it arrives: its bars as columns, packed in a buffer, or both. */
+export type RunRequestMessage = RunRequest | PackedRunRequest;
+
+export type HostToRunner = RunRequestMessage | DataResponse | CancelRequest;
 export type RunnerToHost = ReadyMessage | RunReply | DataRequest;
 
-export function isRunRequest(value: unknown): value is RunRequest {
+export function isRunRequest(value: unknown): value is RunRequestMessage {
   if (!value || typeof value !== "object") return false;
   const m = value as Record<string, unknown>;
+  // A run that names a buffer reads it, so a buffer that does not hold its bars refuses the run
+  // even beside good columns.
+  const packed = m.candlesBuffer !== undefined || m.candleCount !== undefined;
   return (
     m.type === "pine-runner:run" &&
     typeof m.id === "string" &&
     typeof m.source === "string" &&
     typeof m.timeframe === "string" &&
-    isCandles(m.candles)
+    (packed ? isPackedCandles(m.candlesBuffer, m.candleCount) : isCandles(m.candles))
   );
+}
+
+export function isCancelRequest(value: unknown): value is CancelRequest {
+  if (!value || typeof value !== "object") return false;
+  const m = value as Record<string, unknown>;
+  return m.type === "pine-runner:cancel" && typeof m.id === "string";
 }
 
 export function isDataResponse(value: unknown): value is DataResponse {
@@ -245,4 +293,63 @@ export function isCandles(value: unknown): value is RunnerCandles {
   const columns = ["time", "open", "high", "low", "close", "volume"] as const;
   const lengths = columns.map((name) => (Array.isArray(c[name]) ? c[name].length : -1));
   return lengths[0]! > 0 && lengths.every((length) => length === lengths[0]);
+}
+
+/** Whether `buffer` holds `count` whole bars, and at least one. */
+function isPackedCandles(buffer: unknown, count: unknown): boolean {
+  return (
+    buffer instanceof ArrayBuffer &&
+    typeof count === "number" &&
+    Number.isInteger(count) &&
+    count > 0 &&
+    count * ROW_BYTES <= buffer.byteLength
+  );
+}
+
+/** Packs the bars every column has, so columns of unequal length lose their tail. */
+export function packCandlesFloat64(candles: RunnerCandles): PackedCandles {
+  const { time, open, high, low, close, volume } = candles;
+  const count = Math.min(time.length, open.length, high.length, low.length, close.length, volume.length);
+  const buffer = new ArrayBuffer(count * ROW_BYTES);
+  const view = new Float64Array(buffer);
+  for (let i = 0; i < count; i += 1) {
+    const offset = i * PINE_CANDLE_STRIDE;
+    view[offset] = time[i]!;
+    view[offset + 1] = open[i]!;
+    view[offset + 2] = high[i]!;
+    view[offset + 3] = low[i]!;
+    view[offset + 4] = close[i]!;
+    view[offset + 5] = volume[i]!;
+  }
+  return { buffer, count };
+}
+
+/**
+ * The packed bars as columns. It reads no more bars than the buffer holds whole, whatever
+ * `count` says, and none for a count that is not a positive number.
+ */
+export function unpackCandlesFloat64(packed: PackedCandles): RunnerCandles {
+  const rows = Math.floor(packed.buffer.byteLength / ROW_BYTES);
+  const count = Math.max(0, Math.min(Math.floor(packed.count) || 0, rows));
+  const view = new Float64Array(packed.buffer, 0, count * PINE_CANDLE_STRIDE);
+  const candles: RunnerCandles = { time: [], open: [], high: [], low: [], close: [], volume: [] };
+  for (let i = 0; i < count; i += 1) {
+    const offset = i * PINE_CANDLE_STRIDE;
+    candles.time.push(view[offset]!);
+    candles.open.push(view[offset + 1]!);
+    candles.high.push(view[offset + 2]!);
+    candles.low.push(view[offset + 3]!);
+    candles.close.push(view[offset + 4]!);
+    candles.volume.push(view[offset + 5]!);
+  }
+  return candles;
+}
+
+const hasPackedCandles = (message: RunRequestMessage): message is PackedRunRequest =>
+  message.candlesBuffer !== undefined && message.candleCount !== undefined;
+
+/** The run with its bars as columns, unpacked from the buffer when the message carries one. */
+export function withColumnCandles(message: RunRequestMessage): RunRequest {
+  if (!hasPackedCandles(message)) return message;
+  return { ...message, candles: unpackCandlesFloat64({ buffer: message.candlesBuffer, count: message.candleCount }) };
 }
